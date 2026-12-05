@@ -36,7 +36,7 @@ LLAMA_SERVER_URL = os.getenv("LLAMA_SERVER_URL")          # None if not set → 
 LLAMA_BOLT_URL = os.getenv("LLAMA_BOLT_URL")              # None if not set → feature disabled
 LLAMA_COMPANION_URL = os.getenv("LLAMA_COMPANION_URL")    # None if not set → feature disabled
 STRATA_URL = os.getenv("STRATA_URL")                      # None if not set → feature disabled
-STRATA_INKLING_URL = os.getenv("STRATA_INKLING_URL")      # None if not set → feature disabled
+STRATA_QWEN4_URL = os.getenv("STRATA_QWEN4_URL")        # None if not set → feature disabled
 STRATA_API_KEY = os.getenv("STRATA_API_KEY")              # bearer for both Strata tenants' /metrics (not anonymous)
 STREAM_SPOOL_DIR = os.getenv("STREAM_SPOOL_DIR")  # None if not set → feature disabled
 SECURITY_REPORT_DIR = os.getenv("SECURITY_REPORT_DIR")  # None if not set → feature disabled
@@ -1560,7 +1560,7 @@ def get_llama() -> dict:
     llama-server, llama-bolt and llama-companion expose the same llama.cpp
     metrics and normally only one runs at a time (they share the GPU), so
     probe them in order and use the first that responds.  The two Strata
-    tenants (Qwen and Inkling) alternate with them on the card, speak vLLM's
+    tenants (Flash-Next and Qwen4) alternate with them on the card, speak vLLM's
     metric names, answer plain /metrics with JSON (their web monitor) so
     Prometheus text must be requested explicitly, guard /metrics with a
     bearer key, and have no /slots; their counters are mapped onto the same
@@ -1572,7 +1572,7 @@ def get_llama() -> dict:
         ("llama-bolt",      LLAMA_BOLT_URL,      "llamacpp"),
         ("llama-companion", LLAMA_COMPANION_URL, "llamacpp"),
         ("strata",          STRATA_URL,          "vllm"),
-        ("strata-inkling",  STRATA_INKLING_URL,  "vllm"),
+        ("strata-qwen4",    STRATA_QWEN4_URL,    "vllm"),
     ) if url]
     if not candidates:
         return {"error": "no llama server configured"}
@@ -1909,7 +1909,7 @@ def get_features() -> dict:
         "adguard": bool(ADGUARD_URL),
         "ollama":  bool(OLLAMA_URL),
         "llama":   bool(LLAMA_SERVER_URL or LLAMA_BOLT_URL or LLAMA_COMPANION_URL
-                        or STRATA_URL or STRATA_INKLING_URL),
+                        or STRATA_URL or STRATA_QWEN4_URL),
         "stream":  bool(STREAM_SPOOL_DIR),
         "security": _security_report_dir() is not None,
         "health": _health_report_dir() is not None,
