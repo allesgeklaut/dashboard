@@ -160,10 +160,10 @@ class PersistenceAndLlamaTests(unittest.TestCase):
 
     def test_strata_qwen4_is_probed_when_the_qwen_tenant_is_down(self):
         metrics = Mock(text=(
-            'vllm:generation_tokens_total{model_name="qwen4-35b-a3b-compact"} 500\n'
-            'vllm:prompt_tokens_total{model_name="qwen4-35b-a3b-compact"} 1000\n'
-            'vllm:num_requests_running{model_name="qwen4-35b-a3b-compact"} 1\n'
-            'vllm:num_requests_waiting{model_name="qwen4-35b-a3b-compact"} 0\n'
+            'vllm:generation_tokens_total{model_name="qwen4-35b-a3b"} 500\n'
+            'vllm:prompt_tokens_total{model_name="qwen4-35b-a3b"} 1000\n'
+            'vllm:num_requests_running{model_name="qwen4-35b-a3b"} 1\n'
+            'vllm:num_requests_waiting{model_name="qwen4-35b-a3b"} 0\n'
         ))
         with patch.object(core, "LLAMA_SERVER_URL", ""), \
                 patch.object(core, "LLAMA_BOLT_URL", ""), patch.object(core, "LLAMA_COMPANION_URL", ""), \
