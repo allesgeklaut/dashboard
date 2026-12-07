@@ -964,7 +964,7 @@ a.btn-stream { display:inline-flex; align-items:center; text-decoration:none; }
         <div class="llama-state">
           <div class="ag-item"><span class="ag-label">STATE</span><span class="ag-val" id="llama-state">—</span></div>
           <div class="ag-item"><span class="ag-label">PREFILL</span><span class="ag-val" id="llama-prefill">—</span></div>
-          <div class="ag-item"><span class="ag-label">TOKENS</span><span class="ag-val" id="llama-tokens">—</span></div>
+          <div class="ag-item"><span class="ag-label" id="llama-tokens-label">TOKENS</span><span class="ag-val" id="llama-tokens">—</span></div>
           <div class="ag-item"><span class="ag-label">DRAFT</span><span class="ag-val" id="llama-draft">—</span></div>
           <div class="ag-item"><span class="ag-label">CACHE</span><span class="ag-val" id="llama-cache">—</span></div>
         </div>
@@ -3686,6 +3686,7 @@ async function fetchLlama() {
   try {
     const d = await fetchJSON('/api/llama');
     if (d.error) {
+      document.getElementById('llama-tokens-label').textContent = 'TOKENS';
       document.getElementById('llama-state').textContent =
         d.error === 'llama servers unreachable' ? 'OFFLINE' : 'UNREACHABLE';
       ['llama-gen', 'llama-gen-sub', 'llama-prefill', 'llama-tokens', 'llama-draft', 'llama-cache']
@@ -3696,20 +3697,24 @@ async function fetchLlama() {
     // strata, strata-worker or strata-qwen4
     document.getElementById('llama-label').textContent = `llm · ${d.server}`;
     const stateEl = document.getElementById('llama-state');
-    if (d.phase === 'generation') stateEl.textContent = 'GENERATING';
+    const liveSlots = d.live_slots;
+    if (d.phase === 'generation' || liveSlots?.tok_s > 0) stateEl.textContent = 'GENERATING';
     else if (d.phase === 'prompt')     stateEl.textContent = 'PREFILL';
     else if (d.phase === 'processing') stateEl.textContent = 'PROCESSING';
     else                               stateEl.textContent = 'IDLE';
-    const gen = d.gen_tps ?? d.gen_tps_avg;
+    const gen = liveSlots ? liveSlots.tok_s : (d.gen_tps ?? d.gen_tps_avg);
     document.getElementById('llama-gen').textContent =
       gen != null ? gen.toFixed(1) : '—';
     document.getElementById('llama-gen-sub').textContent =
-      `avg ${d.gen_tps_avg != null ? d.gen_tps_avg.toFixed(1) : '—'} t/s · ${d.tokens_predicted} tok`;
+      liveSlots
+        ? `live · ${liveSlots.count} ${liveSlots.count === 1 ? 'slot' : 'slots'} · ${d.tokens_predicted} reported total`
+        : `avg ${d.gen_tps_avg != null ? d.gen_tps_avg.toFixed(1) : '—'} t/s · ${d.tokens_predicted} tok`;
     const prefill = d.prompt_tps ?? d.prompt_tps_avg;
     document.getElementById('llama-prefill').textContent =
       prefill != null ? prefill.toFixed(0) + ' t/s' : '—';
+    document.getElementById('llama-tokens-label').textContent = liveSlots ? 'SLOT TOKENS' : 'TOKENS';
     document.getElementById('llama-tokens').textContent =
-      String(d.tokens_predicted);
+      liveSlots ? (liveSlots.generated ?? '—') : String(d.tokens_predicted);
     document.getElementById('llama-draft').textContent =
       d.draft_accept != null ? (d.draft_accept * 100).toFixed(0) + '%' : '—';
     document.getElementById('llama-cache').textContent =

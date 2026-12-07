@@ -1480,10 +1480,9 @@ def _slot_rates(slots: list, now: float) -> tuple[float | None, float | None, st
 def _vllm_stats(m: dict[str, float], prev: dict[str, float], name: str, dt: float) -> dict:
     """Map Strata's vLLM-named counters onto the llama card's fields.
 
-    vLLM has no /slots-style live feed, so the live tok/s comes from counter
-    deltas between scrapes (generation_tokens_total advances every scheduler
-    step, so a 2 s poll sees many steps — a real rate, unlike llama.cpp's
-    batched prompt counters).  Window averages come from the *_seconds
+    The generation counter may lag requests that are still in flight, so its
+    deltas only reflect tokens reported between scrapes. Window averages
+    come from the *_seconds
     histograms: Δcount/Δsum is mean tokens/s for inter-token latency, and the
     cumulative ratio serves as the idle-time fallback, mirroring the lifetime
     averages llama.cpp exposes.
@@ -1555,6 +1554,35 @@ def _vllm_stats(m: dict[str, float], prev: dict[str, float], name: str, dt: floa
     }
 
 
+def _strata_worker_slots(base: str, headers: dict[str, str]) -> dict | None:
+    """Summarize active slots using the native Strata monitor feed."""
+    try:
+        response = requests.get(f"{base}/metrics", timeout=3, headers=headers)
+        response.raise_for_status()
+        payload = response.json()
+    except (requests.RequestException, ValueError):
+        return None
+
+    live = payload.get("live") if isinstance(payload, dict) else None
+    slots = live.get("slots") if isinstance(live, dict) else None
+    if not isinstance(slots, list):
+        return None
+    active = [slot for slot in slots if isinstance(slot, dict)
+              and slot.get("state") in ("reading", "decoding")]
+    if not active:
+        return None
+
+    tokens = [slot.get("generated") for slot in active]
+    rates = [slot.get("tok_s") for slot in active if slot["state"] == "decoding"]
+    return {
+        "count": len(active),
+        "generated": sum(tokens) if all(type(n) is int and n >= 0 for n in tokens) else None,
+        "tok_s": sum(rates) if rates and all(
+            type(rate) in (int, float) and math.isfinite(rate) and rate >= 0 for rate in rates
+        ) else None,
+    }
+
+
 def get_llama() -> dict:
     """Scrape /metrics (+ /slots where available) from whichever LLM is up.
 
@@ -1564,8 +1592,9 @@ def get_llama() -> dict:
     tenants alternate with them on the card, speak vLLM's
     metric names, answer plain /metrics with JSON (their web monitor) so
     Prometheus text must be requested explicitly, guard /metrics with a
-    bearer key, and have no /slots; their counters are mapped onto the same
-    result fields.  Returns ``{"server", "running", ...}`` or
+    bearer key, and have no /slots endpoint. The worker's native monitor
+    provides live slot metrics alongside the Prometheus-derived fields.
+    Returns ``{"server", "running", ...}`` or
     ``{"error": ...}`` — never the URL.
     """
     candidates = [(name, url.rstrip("/"), dialect) for name, url, dialect in (
@@ -1629,7 +1658,10 @@ def get_llama() -> dict:
     _LLM_SCRAPE["t"] = now
 
     if dialect == "vllm":
-        return _vllm_stats(m, prev, name, scrape_dt)
+        stats = _vllm_stats(m, prev, name, scrape_dt)
+        if name == "strata-worker" and stats["requests_processing"]:
+            stats["live_slots"] = _strata_worker_slots(base, headers)
+        return stats
 
     gen_tps, _, slot_phase = _slot_rates(slots, now)
 

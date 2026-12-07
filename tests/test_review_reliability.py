@@ -192,6 +192,11 @@ class PersistenceAndLlamaTests(unittest.TestCase):
             "vllm:num_requests_running 2\n"
             "vllm:num_requests_waiting 0\n"
         ))
+        native_metrics = Mock(json=lambda: {"live": {"generated": 91, "slots": [
+            {"state": "decoding", "generated": 91, "tok_s": 2.5},
+            {"state": "decoding", "generated": 301, "tok_s": 5.25},
+            {"state": "idle", "generated": 400, "tok_s": 10},
+        ]}})
         with patch.object(core, "LLAMA_SERVER_URL", ""), \
                 patch.object(core, "LLAMA_BOLT_URL", ""), patch.object(core, "LLAMA_COMPANION_URL", ""), \
                 patch.object(core, "STRATA_URL", "https://strata.invalid"), \
@@ -200,13 +205,31 @@ class PersistenceAndLlamaTests(unittest.TestCase):
                 patch.object(core, "_LLM_LAST", {}), patch.object(core, "_LLM_COUNTERS", {}), \
                 patch.object(core, "_LLM_AVG", {}), patch.object(core, "_LLM_SCRAPE", {"t": 0.0}), \
                 patch.object(core, "_LLM_ACTIVE", {"name": None}), \
-                patch.object(core.requests, "get", side_effect=[OSError("interactive down"), metrics]) as get:
+                patch.object(core.requests, "get",
+                             side_effect=[OSError("interactive down"), metrics, native_metrics]) as get:
             result = core.get_llama()
-        self.assertEqual(get.call_count, 2)
-        self.assertEqual(get.call_args.args[0], "https://strata-worker.invalid/metrics?format=prometheus")
-        self.assertEqual(get.call_args.kwargs["headers"]["Authorization"], "Bearer fixture-key")
+        self.assertEqual(get.call_count, 3)
+        for call, suffix in zip(get.call_args_list[1:], ("?format=prometheus", "")):
+            self.assertEqual(call.args[0], f"https://strata-worker.invalid/metrics{suffix}")
+            self.assertEqual(call.kwargs["headers"]["Authorization"], "Bearer fixture-key")
         self.assertEqual(result["server"], "strata-worker")
         self.assertEqual(result["requests_processing"], 2)
+        self.assertEqual(result["tokens_predicted"], 500)
+        self.assertEqual(result["live_slots"], {"count": 2, "generated": 392, "tok_s": 7.75})
+
+    def test_worker_native_metrics_unavailable_does_not_hide_prometheus_stats(self):
+        metrics = Mock(text="vllm:generation_tokens_total 500\nvllm:num_requests_running 1\n")
+        with patch.object(core, "LLAMA_SERVER_URL", ""), \
+                patch.object(core, "LLAMA_BOLT_URL", ""), patch.object(core, "LLAMA_COMPANION_URL", ""), \
+                patch.object(core, "STRATA_URL", ""), \
+                patch.object(core, "STRATA_WORKER_URL", "https://strata-worker.invalid"), \
+                patch.object(core, "_LLM_LAST", {}), patch.object(core, "_LLM_COUNTERS", {}), \
+                patch.object(core, "_LLM_AVG", {}), patch.object(core, "_LLM_SCRAPE", {"t": 0.0}), \
+                patch.object(core, "_LLM_ACTIVE", {"name": None}), \
+                patch.object(core.requests, "get", side_effect=[metrics, core.requests.Timeout()]):
+            result = core.get_llama()
+        self.assertEqual(result["tokens_predicted"], 500)
+        self.assertIsNone(result["live_slots"])
 
     def test_llama_feature_is_enabled_by_either_alternate_strata_url_alone(self):
         with patch.object(core, "LLAMA_SERVER_URL", ""), \
