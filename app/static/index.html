@@ -3693,7 +3693,7 @@ async function fetchLlama() {
       return;
     }
     // label the active instance — llama-server, llama-bolt, llama-companion,
-    // strata or strata-qwen4
+    // strata, strata-worker or strata-qwen4
     document.getElementById('llama-label').textContent = `llm · ${d.server}`;
     const stateEl = document.getElementById('llama-state');
     if (d.phase === 'generation') stateEl.textContent = 'GENERATING';

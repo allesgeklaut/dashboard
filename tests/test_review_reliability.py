@@ -168,6 +168,7 @@ class PersistenceAndLlamaTests(unittest.TestCase):
         with patch.object(core, "LLAMA_SERVER_URL", ""), \
                 patch.object(core, "LLAMA_BOLT_URL", ""), patch.object(core, "LLAMA_COMPANION_URL", ""), \
                 patch.object(core, "STRATA_URL", "https://strata.invalid"), \
+                patch.object(core, "STRATA_WORKER_URL", ""), \
                 patch.object(core, "STRATA_QWEN4_URL", "https://strata-qwen4.invalid"), \
                 patch.object(core, "STRATA_API_KEY", "fixture-key"), \
                 patch.object(core, "_LLM_LAST", {}), patch.object(core, "_LLM_COUNTERS", {}), \
@@ -184,13 +185,39 @@ class PersistenceAndLlamaTests(unittest.TestCase):
         self.assertEqual(result["tokens_predicted"], 500)
         self.assertEqual(result["prompt_tokens"], 1000)
 
-    def test_llama_feature_is_enabled_by_the_qwen4_url_alone(self):
+    def test_worker_is_probed_when_interactive_strata_is_down(self):
+        metrics = Mock(text=(
+            "vllm:generation_tokens_total 500\n"
+            "vllm:prompt_tokens_total 1000\n"
+            "vllm:num_requests_running 2\n"
+            "vllm:num_requests_waiting 0\n"
+        ))
+        with patch.object(core, "LLAMA_SERVER_URL", ""), \
+                patch.object(core, "LLAMA_BOLT_URL", ""), patch.object(core, "LLAMA_COMPANION_URL", ""), \
+                patch.object(core, "STRATA_URL", "https://strata.invalid"), \
+                patch.object(core, "STRATA_WORKER_URL", "https://strata-worker.invalid"), \
+                patch.object(core, "STRATA_API_KEY", "fixture-key"), \
+                patch.object(core, "_LLM_LAST", {}), patch.object(core, "_LLM_COUNTERS", {}), \
+                patch.object(core, "_LLM_AVG", {}), patch.object(core, "_LLM_SCRAPE", {"t": 0.0}), \
+                patch.object(core, "_LLM_ACTIVE", {"name": None}), \
+                patch.object(core.requests, "get", side_effect=[OSError("interactive down"), metrics]) as get:
+            result = core.get_llama()
+        self.assertEqual(get.call_count, 2)
+        self.assertEqual(get.call_args.args[0], "https://strata-worker.invalid/metrics?format=prometheus")
+        self.assertEqual(get.call_args.kwargs["headers"]["Authorization"], "Bearer fixture-key")
+        self.assertEqual(result["server"], "strata-worker")
+        self.assertEqual(result["requests_processing"], 2)
+
+    def test_llama_feature_is_enabled_by_either_alternate_strata_url_alone(self):
         with patch.object(core, "LLAMA_SERVER_URL", ""), \
                 patch.object(core, "LLAMA_BOLT_URL", ""), \
                 patch.object(core, "LLAMA_COMPANION_URL", ""), \
                 patch.object(core, "STRATA_URL", ""), \
-                patch.object(core, "STRATA_QWEN4_URL", "https://strata-qwen4.invalid"):
-            self.assertTrue(core.get_features()["llama"])
+                patch.object(core, "STRATA_QWEN4_URL", ""), \
+                patch.object(core, "STRATA_WORKER_URL", ""):
+            for setting in ("STRATA_QWEN4_URL", "STRATA_WORKER_URL"):
+                with self.subTest(setting=setting), patch.object(core, setting, "https://strata.invalid"):
+                    self.assertTrue(core.get_features()["llama"])
 
 
 class CacheConcurrencyTests(unittest.TestCase):
