@@ -61,12 +61,14 @@ class PersistenceAndLlamaTests(unittest.TestCase):
         slots = Mock(json=lambda: [])
         with patch.object(core, "LLAMA_SERVER_URL", secret_url), \
                 patch.object(core, "LLAMA_BOLT_URL", ""), patch.object(core, "LLAMA_COMPANION_URL", ""), \
+                patch.object(core, "STRATA_NANO_URL", ""), \
                 patch.object(core.requests, "get", side_effect=[metrics, slots]):
             response = core.get_llama()
         self.assertNotIn("url", response)
         self.assertNotIn("fixture-secret", json.dumps(response))
         with patch.object(core, "LLAMA_SERVER_URL", secret_url), \
                 patch.object(core, "LLAMA_BOLT_URL", ""), patch.object(core, "LLAMA_COMPANION_URL", ""), \
+                patch.object(core, "STRATA_NANO_URL", ""), \
                 patch.object(core.requests, "get", side_effect=OSError(secret_url)):
             self.assertEqual(core.get_llama(), {"error": "llama servers unreachable"})
 
@@ -76,6 +78,7 @@ class PersistenceAndLlamaTests(unittest.TestCase):
         slots = Mock(json=lambda: [])
         with patch.object(core, "LLAMA_SERVER_URL", "https://fixture.invalid"), \
                 patch.object(core, "LLAMA_BOLT_URL", ""), patch.object(core, "LLAMA_COMPANION_URL", ""), \
+                patch.object(core, "STRATA_NANO_URL", ""), \
                 patch.object(core, "_LLM_COUNTERS", {key: 100}), \
                 patch.object(core, "_LLM_LAST", {key: 100}), \
                 patch.object(core, "_LLM_ACTIVE", {"name": "llama-server"}), \
@@ -138,6 +141,7 @@ class PersistenceAndLlamaTests(unittest.TestCase):
         ))
         with patch.object(core, "LLAMA_SERVER_URL", ""), \
                 patch.object(core, "LLAMA_BOLT_URL", ""), patch.object(core, "LLAMA_COMPANION_URL", ""), \
+                patch.object(core, "STRATA_NANO_URL", ""), \
                 patch.object(core, "STRATA_URL", "https://strata.invalid"), \
                 patch.object(core, "STRATA_API_KEY", "fixture-key"), \
                 patch.object(core, "_LLM_LAST", {}), patch.object(core, "_LLM_COUNTERS", {}), \
@@ -167,6 +171,7 @@ class PersistenceAndLlamaTests(unittest.TestCase):
         ))
         with patch.object(core, "LLAMA_SERVER_URL", ""), \
                 patch.object(core, "LLAMA_BOLT_URL", ""), patch.object(core, "LLAMA_COMPANION_URL", ""), \
+                patch.object(core, "STRATA_NANO_URL", ""), \
                 patch.object(core, "STRATA_URL", "https://strata.invalid"), \
                 patch.object(core, "STRATA_WORKER_URL", ""), \
                 patch.object(core, "STRATA_QWEN4_URL", "https://strata-qwen4.invalid"), \
@@ -185,6 +190,45 @@ class PersistenceAndLlamaTests(unittest.TestCase):
         self.assertEqual(result["tokens_predicted"], 500)
         self.assertEqual(result["prompt_tokens"], 1000)
 
+    def test_strata_nano_uses_container_and_model_identities_with_vllm_metrics(self):
+        metrics = Mock(text=(
+            'vllm:generation_tokens_total{model_name="nemochonk-ultra"} 500\n'
+            'vllm:prompt_tokens_total{model_name="nemochonk-ultra"} 1000\n'
+            'vllm:prefix_cache_hits_total{model_name="nemochonk-ultra"} 900\n'
+            'vllm:prefix_cache_queries_total{model_name="nemochonk-ultra"} 2000\n'
+            'vllm:num_requests_running{model_name="nemochonk-ultra"} 1\n'
+            'vllm:num_requests_waiting{model_name="nemochonk-ultra"} 0\n'
+            'vllm:inter_token_latency_seconds_sum{model_name="nemochonk-ultra"} 20\n'
+            'vllm:inter_token_latency_seconds_count{model_name="nemochonk-ultra"} 400\n'
+            'vllm:time_to_first_token_seconds_sum{model_name="nemochonk-ultra"} 5\n'
+        ))
+        with patch.object(core, "LLAMA_SERVER_URL", ""), \
+                patch.object(core, "LLAMA_BOLT_URL", ""), patch.object(core, "LLAMA_COMPANION_URL", ""), \
+                patch.object(core, "STRATA_URL", "https://strata.invalid"), \
+                patch.object(core, "STRATA_WORKER_URL", ""), \
+                patch.object(core, "STRATA_QWEN4_URL", "https://strata-qwen4.invalid"), \
+                patch.object(core, "STRATA_NANO_URL", "https://strata-nano.invalid"), \
+                patch.object(core, "STRATA_API_KEY", "fixture-key"), \
+                patch.object(core, "_LLM_LAST", {}), patch.object(core, "_LLM_COUNTERS", {}), \
+                patch.object(core, "_LLM_AVG", {}), patch.object(core, "_LLM_SCRAPE", {"t": 0.0}), \
+                patch.object(core, "_LLM_ACTIVE", {"name": None}), \
+                patch.object(core.requests, "get",
+                             side_effect=[OSError("strata down"), OSError("qwen4 down"), metrics]) as get:
+            result = core.get_llama()
+        self.assertEqual(get.call_count, 3)
+        self.assertEqual(get.call_args.args[0],
+                         "https://strata-nano.invalid/metrics?format=prometheus")
+        self.assertEqual(get.call_args.kwargs["headers"]["Authorization"], "Bearer fixture-key")
+        self.assertEqual(result["server"], "strata-nano")
+        self.assertEqual(result["litellm_model"], "mistral-5-nano-ultra")
+        self.assertEqual(result["upstream_model"], "nemochonk-ultra")
+        self.assertEqual(result["phase"], "processing")
+        self.assertEqual(result["tokens_predicted"], 500)
+        self.assertEqual(result["prompt_tokens"], 1000)
+        self.assertEqual(result["requests_processing"], 1)
+        self.assertEqual(result["gen_tps_avg"], 20.0)
+        self.assertEqual(result["cache_hit"], 0.45)
+
     def test_worker_is_probed_when_interactive_strata_is_down(self):
         metrics = Mock(text=(
             "vllm:generation_tokens_total 500\n"
@@ -199,6 +243,7 @@ class PersistenceAndLlamaTests(unittest.TestCase):
         ]}})
         with patch.object(core, "LLAMA_SERVER_URL", ""), \
                 patch.object(core, "LLAMA_BOLT_URL", ""), patch.object(core, "LLAMA_COMPANION_URL", ""), \
+                patch.object(core, "STRATA_NANO_URL", ""), \
                 patch.object(core, "STRATA_URL", "https://strata.invalid"), \
                 patch.object(core, "STRATA_WORKER_URL", "https://strata-worker.invalid"), \
                 patch.object(core, "STRATA_API_KEY", "fixture-key"), \
@@ -221,6 +266,7 @@ class PersistenceAndLlamaTests(unittest.TestCase):
         metrics = Mock(text="vllm:generation_tokens_total 500\nvllm:num_requests_running 1\n")
         with patch.object(core, "LLAMA_SERVER_URL", ""), \
                 patch.object(core, "LLAMA_BOLT_URL", ""), patch.object(core, "LLAMA_COMPANION_URL", ""), \
+                patch.object(core, "STRATA_NANO_URL", ""), \
                 patch.object(core, "STRATA_URL", ""), \
                 patch.object(core, "STRATA_WORKER_URL", "https://strata-worker.invalid"), \
                 patch.object(core, "_LLM_LAST", {}), patch.object(core, "_LLM_COUNTERS", {}), \
@@ -231,14 +277,15 @@ class PersistenceAndLlamaTests(unittest.TestCase):
         self.assertEqual(result["tokens_predicted"], 500)
         self.assertIsNone(result["live_slots"])
 
-    def test_llama_feature_is_enabled_by_either_alternate_strata_url_alone(self):
+    def test_llama_feature_is_enabled_by_each_alternate_strata_url_alone(self):
         with patch.object(core, "LLAMA_SERVER_URL", ""), \
                 patch.object(core, "LLAMA_BOLT_URL", ""), \
                 patch.object(core, "LLAMA_COMPANION_URL", ""), \
+                patch.object(core, "STRATA_NANO_URL", ""), \
                 patch.object(core, "STRATA_URL", ""), \
                 patch.object(core, "STRATA_QWEN4_URL", ""), \
                 patch.object(core, "STRATA_WORKER_URL", ""):
-            for setting in ("STRATA_QWEN4_URL", "STRATA_WORKER_URL"):
+            for setting in ("STRATA_QWEN4_URL", "STRATA_WORKER_URL", "STRATA_NANO_URL"):
                 with self.subTest(setting=setting), patch.object(core, setting, "https://strata.invalid"):
                     self.assertTrue(core.get_features()["llama"])
 

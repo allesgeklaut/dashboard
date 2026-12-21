@@ -36,9 +36,10 @@ LLAMA_SERVER_URL = os.getenv("LLAMA_SERVER_URL")          # None if not set → 
 LLAMA_BOLT_URL = os.getenv("LLAMA_BOLT_URL")              # None if not set → feature disabled
 LLAMA_COMPANION_URL = os.getenv("LLAMA_COMPANION_URL")    # None if not set → feature disabled
 STRATA_URL = os.getenv("STRATA_URL")                      # None if not set → feature disabled
-STRATA_QWEN4_URL = os.getenv("STRATA_QWEN4_URL")        # None if not set → feature disabled
-STRATA_WORKER_URL = os.getenv("STRATA_WORKER_URL")
-STRATA_API_KEY = os.getenv("STRATA_API_KEY")              # bearer for Strata tenants' /metrics (not anonymous)
+STRATA_QWEN4_URL = os.getenv("STRATA_QWEN4_URL")          # None if not set → feature disabled
+STRATA_WORKER_URL = os.getenv("STRATA_WORKER_URL")        # None if not set → feature disabled
+STRATA_NANO_URL = os.getenv("STRATA_NANO_URL")            # None if not set → feature disabled
+STRATA_API_KEY = os.getenv("STRATA_API_KEY")              # bearer for all Strata tenants' /metrics
 STREAM_SPOOL_DIR = os.getenv("STREAM_SPOOL_DIR")  # None if not set → feature disabled
 SECURITY_REPORT_DIR = os.getenv("SECURITY_REPORT_DIR")  # None if not set → feature disabled
 HEALTH_REPORT_DIR = os.getenv("HEALTH_REPORT_DIR")  # None if not set → feature disabled
@@ -1403,6 +1404,15 @@ _LLM_AVG: dict[str, float] = {}  # *_tokens_seconds gauges read 0 mid-request
 _LLM_COUNTERS: dict[str, float] = {}  # immediately preceding cumulative counters
 _LLM_ACTIVE = {"name": None}     # which instance the cached baselines belong to
 
+# The probe name is the container identity. Keep the other two names explicit:
+# LiteLLM uses the public alias, while Strata/vLLM labels metrics with upstream.
+_STRATA_TENANT_MODELS = {
+    "strata-nano": {
+        "litellm_model": "mistral-5-nano-ultra",
+        "upstream_model": "nemochonk-ultra",
+    },
+}
+
 def _llm_restarted(m: dict[str, float], tracked: tuple[str, ...] = _LLM_TRACKED) -> bool:
     """Detect a decrease from the previous scrape, even after an initial zero."""
     current = {k: m[k] for k in tracked if k in m}
@@ -1604,6 +1614,7 @@ def get_llama() -> dict:
         ("strata",          STRATA_URL,          "vllm"),
         ("strata-worker",   STRATA_WORKER_URL,   "vllm"),
         ("strata-qwen4",    STRATA_QWEN4_URL,    "vllm"),
+        ("strata-nano",     STRATA_NANO_URL,     "vllm"),
     ) if url]
     if not candidates:
         return {"error": "no llama server configured"}
@@ -1659,6 +1670,7 @@ def get_llama() -> dict:
 
     if dialect == "vllm":
         stats = _vllm_stats(m, prev, name, scrape_dt)
+        stats.update(_STRATA_TENANT_MODELS.get(name, {}))
         if name == "strata-worker" and stats["requests_processing"]:
             stats["live_slots"] = _strata_worker_slots(base, headers)
         return stats
@@ -1943,7 +1955,8 @@ def get_features() -> dict:
         "adguard": bool(ADGUARD_URL),
         "ollama":  bool(OLLAMA_URL),
         "llama":   bool(LLAMA_SERVER_URL or LLAMA_BOLT_URL or LLAMA_COMPANION_URL
-                         or STRATA_URL or STRATA_WORKER_URL or STRATA_QWEN4_URL),
+                         or STRATA_URL or STRATA_WORKER_URL or STRATA_QWEN4_URL
+                         or STRATA_NANO_URL),
         "stream":  bool(STREAM_SPOOL_DIR),
         "security": _security_report_dir() is not None,
         "health": _health_report_dir() is not None,

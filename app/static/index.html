@@ -3693,9 +3693,18 @@ async function fetchLlama() {
         .forEach(id => document.getElementById(id).textContent = '—');
       return;
     }
-    // label the active instance — llama-server, llama-bolt, llama-companion,
-    // strata, strata-worker or strata-qwen4
-    document.getElementById('llama-label').textContent = `llm · ${d.server}`;
+    // Label the active container — llama-server, llama-bolt, llama-companion,
+    // strata, strata-worker, strata-qwen4 or strata-nano. Nano's API metadata
+    // also distinguishes its LiteLLM alias from Strata's upstream model ID.
+    const llamaLabel = document.getElementById('llama-label');
+    llamaLabel.textContent = `llm · ${d.server}`;
+    const modelIdentity = [
+      d.litellm_model ? `LiteLLM: ${d.litellm_model}` : '',
+      d.upstream_model ? `Strata upstream: ${d.upstream_model}` : '',
+    ].filter(Boolean).join(' · ');
+    llamaLabel.title = modelIdentity;
+    llamaLabel.setAttribute('aria-label', modelIdentity
+      ? `${llamaLabel.textContent} · ${modelIdentity}` : llamaLabel.textContent);
     const stateEl = document.getElementById('llama-state');
     const liveSlots = d.live_slots;
     if (d.phase === 'generation' || liveSlots?.tok_s > 0) stateEl.textContent = 'GENERATING';

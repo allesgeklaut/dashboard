@@ -114,6 +114,28 @@ test('LLM recovers from offline to live metrics without a stale warning', async 
   assert.equal(d.element('llama-section').classList.contains('poll-stale'), false);
 });
 
+test('Nano LLM label keeps its container identity and exposes model metadata', async () => {
+  const d = dashboard();
+  d.run('_features.llama = true');
+  d.context.fetch = async () => response({
+    server: 'strata-nano',
+    litellm_model: 'mistral-5-nano-ultra',
+    upstream_model: 'nemochonk-ultra',
+    phase: 'processing', gen_tps_avg: 20, tokens_predicted: 500,
+    prompt_tps_avg: 20, requests_processing: 1, cache_hit: 0.45,
+  });
+  await d.run('fetchLlama()');
+  const label = d.element('llama-label');
+  assert.equal(label.textContent, 'llm · strata-nano');
+  assert.equal(label.title, 'LiteLLM: mistral-5-nano-ultra · Strata upstream: nemochonk-ultra');
+  assert.equal(label.getAttribute('aria-label'),
+    'llm · strata-nano · LiteLLM: mistral-5-nano-ultra · Strata upstream: nemochonk-ultra');
+  assert.equal(d.element('llama-state').textContent, 'PROCESSING');
+  assert.equal(d.element('llama-gen').textContent, '20.0');
+  assert.equal(d.element('llama-tokens').textContent, '500');
+  assert.equal(d.element('llama-cache').textContent, '45%');
+});
+
 test('missing LLM configuration remains unreachable and stale', async () => {
   const d = dashboard();
   d.run('_features.llama = true');
