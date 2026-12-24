@@ -207,7 +207,7 @@ class HostBoundaryTests(unittest.TestCase):
         service = yaml.safe_load((ROOT / "docker-compose.yml").read_text())["services"]["homelab-ctrl"]
         self.assertIn("LITELLM_CONFIG_FILE=/run/litellm/config.yaml", service["environment"])
         mount = next(v for v in service["volumes"] if isinstance(v, dict) and v["target"] == "/run/litellm/config.yaml")
-        self.assertEqual(mount["source"], "${LITELLM_CONFIG_HOST_PATH:-../litellm/config.yaml}")
+        self.assertEqual(mount["source"], "${LITELLM_CONFIG_HOST_PATH:-../litellm/config/config.yaml}")
         self.assertTrue(mount["read_only"])
         self.assertFalse(mount["bind"]["create_host_path"])
         self.assertFalse((ROOT / "docker-compose.mistral.yml").exists())

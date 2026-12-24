@@ -151,7 +151,7 @@ Those details have no separate visible panels in the simplified tab. The small
 Epoch CC BY attribution remains below the table.
 
 For local development, set `LITELLM_CONFIG_FILE` to the existing LiteLLM YAML,
-for example `../litellm/config.yaml` (relative to the server process working
+for example `../litellm/config/config.yaml` (relative to the server process working
 directory) or an absolute path. Leave it unset to omit the inventory locally.
 The main Docker Compose file enables the inventory and mounts the existing
 config file read-only at `/run/litellm/config.yaml`:
@@ -160,7 +160,7 @@ config file read-only at `/run/litellm/config.yaml`:
 docker compose up -d --build
 ```
 
-The mount defaults to the host file `../litellm/config.yaml`, relative to
+The mount defaults to the host file `../litellm/config/config.yaml`, relative to
 the Compose project directory. If needed, set `LITELLM_CONFIG_HOST_PATH` in
 the repo's gitignored `.env` (or in the shell running Compose) to the path of
 the existing YAML file. The source file must already exist; Compose does
@@ -730,7 +730,7 @@ creates the spool dir, appends `DESKTOP_SPOOL_DIR` to `.env`, rebuilds):
 | `~/.homelab-ctrl:/data` | Writable energy and versioned AI Services benchmark snapshots |
 | Request spool directories | Writable fixed-action queues for host handlers |
 | Portainer certificate | Read-only exact server-certificate trust |
-| `../litellm/config.yaml:/run/litellm/config.yaml:ro` | Read-only AI Services inventory source; only safe route fields are exported |
+| `../litellm/config/config.yaml:/run/litellm/config.yaml:ro` | Read-only AI Services inventory source; only safe route fields are exported |
 | `~/.local/state/security-watch:/run/security-watch:ro` | Read-only daily security report (`latest.json`) |
 
 The service uses bridge networking, not host networking, and has no Docker

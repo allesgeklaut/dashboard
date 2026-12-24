@@ -38,7 +38,7 @@ services:
       - WOL_DESKTOP_IP=${WOL_DESKTOP_IP:-}
     volumes:
       - type: bind
-        source: ${LITELLM_CONFIG_HOST_PATH:-../litellm/config.yaml}
+        source: ${LITELLM_CONFIG_HOST_PATH:-../litellm/config/config.yaml}
         target: /run/litellm/config.yaml
         read_only: true
         bind:
