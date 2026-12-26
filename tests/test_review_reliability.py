@@ -230,7 +230,7 @@ class PersistenceAndLlamaTests(unittest.TestCase):
         self.assertEqual(result["cache_hit"], 0.45)
 
     def test_radiance_uses_live_counters_and_sends_no_key(self):
-        def scrape(decoded):
+        def scrape(decoded, prefilled, step_seconds, decode_seconds):
             label = '{model_name="muse-glimmer",engine="0"}'
             return Mock(text="".join(f"{name}{label} {value}\n" for name, value in (
                 ("vllm:generation_tokens_total", 1000),       # completed requests only
@@ -244,6 +244,9 @@ class PersistenceAndLlamaTests(unittest.TestCase):
                 ("radiance:decode_tokens_total", decoded),
                 ("radiance:draft_tokens_total", 200),
                 ("radiance:draft_accepted_total", 80),
+                ("radiance:prefill_tokens_total", prefilled),
+                ("radiance:engine_step_seconds_total", step_seconds),
+                ("radiance:engine_step_seconds_decode_total", decode_seconds),
             )))
 
         with patch.object(core, "RADIANCE_GLIMMER_URL", "http://radiance-glimmer.invalid"), \
@@ -251,10 +254,11 @@ class PersistenceAndLlamaTests(unittest.TestCase):
                 patch.object(core, "_LLM_LAST", {}), patch.object(core, "_LLM_COUNTERS", {}), \
                 patch.object(core, "_LLM_AVG", {}), patch.object(core, "_LLM_SCRAPE", {"t": 0.0}), \
                 patch.object(core, "_LLM_ACTIVE", {"name": None}), \
-                patch.object(core.time, "monotonic", side_effect=[100.0, 102.0]), \
+                patch.object(core.time, "monotonic", side_effect=[100.0, 102.0, 104.0]), \
                 patch.object(core.requests, "get",
-                             side_effect=[scrape(1100), scrape(1300)]) as get:
-            first, second = core.get_llama(), core.get_llama()
+                             side_effect=[scrape(1100, 8000, 30, 20), scrape(1300, 8000, 32, 22),
+                                          scrape(1300, 11000, 34, 22)]) as get:
+            first, second, third = core.get_llama(), core.get_llama(), core.get_llama()
         self.assertEqual(get.call_args.args[0], "http://radiance-glimmer.invalid/metrics")
         self.assertNotIn("headers", get.call_args.kwargs)
         self.assertEqual(first["server"], "radiance-glimmer")
@@ -264,6 +268,10 @@ class PersistenceAndLlamaTests(unittest.TestCase):
         self.assertEqual(second["gen_tps_avg"], 50.0)
         self.assertEqual(second["draft_accept"], 0.4)
         self.assertEqual(second["cache_hit"], 0.8)
+        self.assertEqual(first["prompt_tps_avg"], 800.0)   # 8000 tokens in 30-20 s
+        self.assertIsNone(second["prompt_tps"])            # decode-only window
+        self.assertEqual(third["phase"], "prompt")
+        self.assertEqual(third["prompt_tps"], 1500.0)      # 3000 tokens in 2 s
 
     def test_worker_is_probed_when_interactive_strata_is_down(self):
         metrics = Mock(text=(

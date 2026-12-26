@@ -19,10 +19,10 @@ services:
       - LIFECYCLE_URL=https://lifecycle-gateway:8443
       - LIFECYCLE_CA_FILE=/run/secrets/lifecycle-server.pem
       - LITELLM_CONFIG_FILE=/run/litellm/config.yaml
-      # LLM card: the Radiance servers, reached by name on their own network
-      # (they publish no LAN port). Set either to empty in .env to skip it.
-      - RADIANCE_GLIMMER_URL=${RADIANCE_GLIMMER_URL-http://radiance-glimmer:8000}
-      - RADIANCE_QWEN4_URL=${RADIANCE_QWEN4_URL-http://radiance-qwen4:8000}
+      # LLM card: the Radiance servers, through the relay in radiance-metrics/.
+      # Set either to empty in .env to skip it.
+      - RADIANCE_GLIMMER_URL=${RADIANCE_GLIMMER_URL-http://radiance-metrics:8000/glimmer}
+      - RADIANCE_QWEN4_URL=${RADIANCE_QWEN4_URL-http://radiance-metrics:8000/qwen4}
       # Go subscription panel is opt-in; LiteLLM inventory stays configured.
       - OPENCODE_GO_ENABLED=${OPENCODE_GO_ENABLED:-false}
       # SECURITY tab — host security-watch report directory, read-only.
@@ -79,12 +79,9 @@ services:
     env_file:
       - /opt/secrets/dashboard.env
       - /opt/secrets/lifecycle-dashboard.env
-    networks: [default, lifecycle_control, radiance_llm]
+    networks: [default, lifecycle_control]
 
 networks:
   lifecycle_control:
     external: true
     name: lifecycle_control
-  radiance_llm:            # created by ../radiance/compose.yml
-    external: true
-    name: radiance_llm

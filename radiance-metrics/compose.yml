@@ -1,0 +1,25 @@
+# The dashboard's view of Radiance: passes its /metrics through, and nothing
+# else. A project of its own, so the dashboard starts without Radiance. This is
+# the only container on both networks, which keeps Radiance away from the
+# dashboard's actions. Start it once both networks exist (SETUP.md):
+#   docker compose up -d --build     (in this folder)
+name: homelab-radiance-metrics
+
+services:
+  radiance-metrics:
+    build: ..
+    container_name: homelab-radiance-metrics
+    command: ["python", "/app/metrics_relay.py"]
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    networks: [dashboard, radiance_llm]
+
+networks:
+  dashboard:
+    external: true
+    name: dashboard_default   # created by ../docker-compose.yml
+  radiance_llm:
+    external: true
+    name: radiance_llm        # created by ../../radiance/compose.yml

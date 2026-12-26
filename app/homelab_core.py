@@ -1399,6 +1399,11 @@ _LLM_TRACKED_VLLM = (
     "vllm:inter_token_latency_seconds_sum", "vllm:inter_token_latency_seconds_count",
     "vllm:time_to_first_token_seconds_sum",
 )
+# Radiance also has live prefill and engine-time counters, updated every step.
+_LLM_TRACKED_RADIANCE = _LLM_TRACKED_VLLM + (
+    "radiance:prefill_tokens_total", "radiance:engine_step_seconds_total",
+    "radiance:engine_step_seconds_decode_total",
+)
 _LLM_LAST: dict[str, float] = {}
 _LLM_SCRAPE = {"t": 0.0}  # wall time of the previous scrape (vLLM has no /slots)
 _LLM_SLOT = {"id_task": None, "t": 0.0, "n_decoded": 0, "n_prompt": 0}
@@ -1442,6 +1447,24 @@ def _radiance_as_vllm(m: dict[str, float]) -> dict[str, float]:
         else:
             out.pop(target, None)
     return out
+
+def _radiance_prefill(m: dict[str, float], prev: dict[str, float]) -> tuple[float, float | None, float | None]:
+    """(tokens prefilled since the last poll, their tokens/s, lifetime tokens/s).
+
+    The time is that of every engine step which was not decode-only, so a step
+    that prefills one request while decoding another counts in full. vLLM's
+    way, uncached prompt tokens over TTFT, does not work here: Radiance counts
+    cache hits when a request starts, but its tokens and TTFT when it ends.
+    """
+    tokens, total, decode = (m.get(name, 0) for name in _LLM_TRACKED_RADIANCE[-3:])
+    lifetime = tokens / (total - decode) if tokens > 0 and total > decode else None
+    if not prev:
+        return 0, None, lifetime
+    d_tokens, d_total, d_decode = (
+        m.get(name, 0) - prev.get(name, 0) for name in _LLM_TRACKED_RADIANCE[-3:])
+    d_seconds = d_total - d_decode
+    rate = d_tokens / d_seconds if d_tokens > 0 and d_seconds > 0 else None
+    return d_tokens, rate, lifetime
 
 def _llm_restarted(m: dict[str, float], tracked: tuple[str, ...] = _LLM_TRACKED) -> bool:
     """Detect a decrease from the previous scrape, even after an initial zero."""
@@ -1683,7 +1706,8 @@ def get_llama() -> dict:
         _LLM_SCRAPE["t"] = 0.0
         return {"error": "llama servers unreachable"}
 
-    tracked = _LLM_TRACKED if dialect == "llamacpp" else _LLM_TRACKED_VLLM
+    tracked = {"llamacpp": _LLM_TRACKED, "vllm": _LLM_TRACKED_VLLM,
+               "radiance": _LLM_TRACKED_RADIANCE}[dialect]
     if _LLM_ACTIVE["name"] != name:
         # A different instance answered than last time (they alternate) — its
         # counters belong to an independent process, so drop every derived
@@ -1718,6 +1742,12 @@ def get_llama() -> dict:
     if dialect == "radiance":
         stats = _vllm_stats(m, prev, name, scrape_dt)
         stats.update(_RADIANCE_MODELS[name])
+        prefilled, stats["prompt_tps"], stats["prompt_tps_avg"] = _radiance_prefill(m, prev)
+        if stats["phase"] != "generation":
+            if prefilled > 0:
+                stats["phase"] = "prompt"
+            elif stats["phase"] == "prompt":  # a request just ended
+                stats["phase"] = "processing" if stats["requests_processing"] else "idle"
         return stats
 
     gen_tps, _, slot_phase = _slot_rates(slots, now)
