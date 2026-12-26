@@ -220,7 +220,7 @@ class HostBoundaryTests(unittest.TestCase):
         for key in ("ports", "volumes", "env_file", "environment", "pid"):
             self.assertNotIn(key, relay)
 
-    def test_metrics_relay_serves_only_the_two_metrics_paths(self):
+    def test_metrics_relay_serves_only_the_metrics_paths(self):
         sys.path.insert(0, str(ROOT / "app"))
         import metrics_relay
         seen = []
