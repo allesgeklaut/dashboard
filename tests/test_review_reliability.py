@@ -229,6 +229,42 @@ class PersistenceAndLlamaTests(unittest.TestCase):
         self.assertEqual(result["gen_tps_avg"], 20.0)
         self.assertEqual(result["cache_hit"], 0.45)
 
+    def test_radiance_uses_live_counters_and_sends_no_key(self):
+        def scrape(decoded):
+            label = '{model_name="muse-glimmer",engine="0"}'
+            return Mock(text="".join(f"{name}{label} {value}\n" for name, value in (
+                ("vllm:generation_tokens_total", 1000),       # completed requests only
+                ("vllm:request_decode_time_seconds_sum", 20),
+                ("vllm:inter_token_latency_seconds_sum", 0.5),  # counts requests
+                ("vllm:inter_token_latency_seconds_count", 34),
+                ("vllm:prompt_tokens_total", 5000),
+                ("vllm:prefix_cache_hits_total", 4000),
+                ("vllm:prefix_cache_queries_total", 5000),
+                ("vllm:num_requests_running", 1),
+                ("radiance:decode_tokens_total", decoded),
+                ("radiance:draft_tokens_total", 200),
+                ("radiance:draft_accepted_total", 80),
+            )))
+
+        with patch.object(core, "RADIANCE_GLIMMER_URL", "http://radiance-glimmer.invalid"), \
+                patch.object(core, "STRATA_API_KEY", "fixture-key"), \
+                patch.object(core, "_LLM_LAST", {}), patch.object(core, "_LLM_COUNTERS", {}), \
+                patch.object(core, "_LLM_AVG", {}), patch.object(core, "_LLM_SCRAPE", {"t": 0.0}), \
+                patch.object(core, "_LLM_ACTIVE", {"name": None}), \
+                patch.object(core.time, "monotonic", side_effect=[100.0, 102.0]), \
+                patch.object(core.requests, "get",
+                             side_effect=[scrape(1100), scrape(1300)]) as get:
+            first, second = core.get_llama(), core.get_llama()
+        self.assertEqual(get.call_args.args[0], "http://radiance-glimmer.invalid/metrics")
+        self.assertNotIn("headers", get.call_args.kwargs)
+        self.assertEqual(first["server"], "radiance-glimmer")
+        self.assertEqual(first["litellm_model"], "muse-glimmer")
+        self.assertEqual(second["phase"], "generation")
+        self.assertEqual(second["gen_tps"], 100.0)
+        self.assertEqual(second["gen_tps_avg"], 50.0)
+        self.assertEqual(second["draft_accept"], 0.4)
+        self.assertEqual(second["cache_hit"], 0.8)
+
     def test_worker_is_probed_when_interactive_strata_is_down(self):
         metrics = Mock(text=(
             "vllm:generation_tokens_total 500\n"

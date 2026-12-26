@@ -3694,8 +3694,9 @@ async function fetchLlama() {
       return;
     }
     // Label the active container — llama-server, llama-bolt, llama-companion,
-    // strata, strata-worker, strata-qwen4 or strata-nano. Nano's API metadata
-    // also distinguishes its LiteLLM alias from Strata's upstream model ID.
+    // strata, strata-worker, strata-qwen4, strata-nano, radiance-glimmer or
+    // radiance-qwen4. Model metadata names the LiteLLM alias and, for Nano,
+    // Strata's upstream model ID.
     const llamaLabel = document.getElementById('llama-label');
     llamaLabel.textContent = `llm · ${d.server}`;
     const modelIdentity = [
