@@ -3694,37 +3694,28 @@ async function fetchLlama() {
       return;
     }
     // Label the active container — llama-server, llama-bolt, llama-companion,
-    // strata, strata-worker, strata-qwen4, strata-nano, radiance-glimmer,
-    // radiance-qwen4 or radiance-nano. Model metadata names the LiteLLM alias and, for Nano,
-    // Strata's upstream model ID.
+    // radiance-glimmer, radiance-qwen4 or radiance-nano. For Radiance, model
+    // metadata names the LiteLLM alias.
     const llamaLabel = document.getElementById('llama-label');
     llamaLabel.textContent = `llm · ${d.server}`;
-    const modelIdentity = [
-      d.litellm_model ? `LiteLLM: ${d.litellm_model}` : '',
-      d.upstream_model ? `Strata upstream: ${d.upstream_model}` : '',
-    ].filter(Boolean).join(' · ');
+    const modelIdentity = d.litellm_model ? `LiteLLM: ${d.litellm_model}` : '';
     llamaLabel.title = modelIdentity;
     llamaLabel.setAttribute('aria-label', modelIdentity
       ? `${llamaLabel.textContent} · ${modelIdentity}` : llamaLabel.textContent);
     const stateEl = document.getElementById('llama-state');
-    const liveSlots = d.live_slots;
-    if (d.phase === 'generation' || liveSlots?.tok_s > 0) stateEl.textContent = 'GENERATING';
+    if (d.phase === 'generation') stateEl.textContent = 'GENERATING';
     else if (d.phase === 'prompt')     stateEl.textContent = 'PREFILL';
     else if (d.phase === 'processing') stateEl.textContent = 'PROCESSING';
     else                               stateEl.textContent = 'IDLE';
-    const gen = liveSlots ? liveSlots.tok_s : (d.gen_tps ?? d.gen_tps_avg);
+    const gen = d.gen_tps ?? d.gen_tps_avg;
     document.getElementById('llama-gen').textContent =
       gen != null ? gen.toFixed(1) : '—';
     document.getElementById('llama-gen-sub').textContent =
-      liveSlots
-        ? `live · ${liveSlots.count} ${liveSlots.count === 1 ? 'slot' : 'slots'} · ${d.tokens_predicted} reported total`
-        : `avg ${d.gen_tps_avg != null ? d.gen_tps_avg.toFixed(1) : '—'} t/s · ${d.tokens_predicted} tok`;
+        `avg ${d.gen_tps_avg != null ? d.gen_tps_avg.toFixed(1) : '—'} t/s · ${d.tokens_predicted} tok`;
     const prefill = d.prompt_tps ?? d.prompt_tps_avg;
     document.getElementById('llama-prefill').textContent =
       prefill != null ? prefill.toFixed(0) + ' t/s' : '—';
-    document.getElementById('llama-tokens-label').textContent = liveSlots ? 'SLOT TOKENS' : 'TOKENS';
-    document.getElementById('llama-tokens').textContent =
-      liveSlots ? (liveSlots.generated ?? '—') : String(d.tokens_predicted);
+    document.getElementById('llama-tokens').textContent = String(d.tokens_predicted);
     document.getElementById('llama-draft').textContent =
       d.draft_accept != null ? (d.draft_accept * 100).toFixed(0) + '%' : '—';
     document.getElementById('llama-cache').textContent =

@@ -35,14 +35,9 @@ OLLAMA_URL = os.getenv("OLLAMA_URL")               # None if not set → feature
 LLAMA_SERVER_URL = os.getenv("LLAMA_SERVER_URL")          # None if not set → feature disabled
 LLAMA_BOLT_URL = os.getenv("LLAMA_BOLT_URL")              # None if not set → feature disabled
 LLAMA_COMPANION_URL = os.getenv("LLAMA_COMPANION_URL")    # None if not set → feature disabled
-STRATA_URL = os.getenv("STRATA_URL")                      # None if not set → feature disabled
-STRATA_QWEN4_URL = os.getenv("STRATA_QWEN4_URL")          # None if not set → feature disabled
-STRATA_WORKER_URL = os.getenv("STRATA_WORKER_URL")        # None if not set → feature disabled
-STRATA_NANO_URL = os.getenv("STRATA_NANO_URL")            # None if not set → feature disabled
 RADIANCE_GLIMMER_URL = os.getenv("RADIANCE_GLIMMER_URL")  # None if not set → feature disabled
 RADIANCE_QWEN4_URL = os.getenv("RADIANCE_QWEN4_URL")      # None if not set → feature disabled
 RADIANCE_NANO_URL = os.getenv("RADIANCE_NANO_URL")        # None if not set → feature disabled
-STRATA_API_KEY = os.getenv("STRATA_API_KEY")              # bearer for all Strata tenants' /metrics
 STREAM_SPOOL_DIR = os.getenv("STREAM_SPOOL_DIR")  # None if not set → feature disabled
 SECURITY_REPORT_DIR = os.getenv("SECURITY_REPORT_DIR")  # None if not set → feature disabled
 HEALTH_REPORT_DIR = os.getenv("HEALTH_REPORT_DIR")  # None if not set → feature disabled
@@ -1392,7 +1387,7 @@ _LLM_TRACKED = (
     "llamacpp:tokens_predicted_total", "llamacpp:tokens_predicted_seconds_total",
     "llamacpp:prompt_tokens_total", "llamacpp:prompt_seconds_total",
 )
-# Strata publishes vLLM's metric names instead of llamacpp:'s — its own
+# Radiance publishes vLLM's metric names instead of llamacpp:'s — its own
 # counter set for restart detection and window deltas.
 _LLM_TRACKED_VLLM = (
     "vllm:generation_tokens_total", "vllm:prompt_tokens_total",
@@ -1408,15 +1403,6 @@ _LLM_SLOT = {"id_task": None, "t": 0.0, "n_decoded": 0, "n_prompt": 0}
 _LLM_AVG: dict[str, float] = {}  # *_tokens_seconds gauges read 0 mid-request
 _LLM_COUNTERS: dict[str, float] = {}  # immediately preceding cumulative counters
 _LLM_ACTIVE = {"name": None}     # which instance the cached baselines belong to
-
-# The probe name is the container identity. Keep the other two names explicit:
-# LiteLLM uses the public alias, while Strata/vLLM labels metrics with upstream.
-_STRATA_TENANT_MODELS = {
-    "strata-nano": {
-        "litellm_model": "mistral-5-nano-ultra",
-        "upstream_model": "nemochonk-ultra",
-    },
-}
 
 # Radiance containers and the LiteLLM model each one serves.
 _RADIANCE_MODELS = {
@@ -1485,7 +1471,7 @@ def _llm_restarted(m: dict[str, float], tracked: tuple[str, ...] = _LLM_TRACKED)
 def _parse_prometheus(text: str) -> dict[str, float]:
     """Parse Prometheus text lines into {metric_name: value}.
 
-    llama.cpp answers unlabeled, Strata/vLLM label every series (model_name=…)
+    llama.cpp answers unlabeled, Radiance/vLLM label every series (model_name=…)
     — strip the {…} block so both dialects key by the bare metric name.
     Several series with one name collapse to the last line: fine for the
     single-model deployments behind this probe, wrong for multi-series labels.
@@ -1550,7 +1536,7 @@ def _slot_rates(slots: list, now: float) -> tuple[float | None, float | None, st
     return gen_tps, prompt_tps, ("generation" if n_dec > 0 else "prompt")
 
 def _vllm_stats(m: dict[str, float], prev: dict[str, float], name: str, dt: float) -> dict:
-    """Map Strata's vLLM-named counters onto the llama card's fields.
+    """Map vLLM-named counters (Radiance, renamed) onto the llama card's fields.
 
     The generation counter may lag requests that are still in flight, so its
     deltas only reflect tokens reported between scrapes. Window averages
@@ -1626,35 +1612,6 @@ def _vllm_stats(m: dict[str, float], prev: dict[str, float], name: str, dt: floa
     }
 
 
-def _strata_worker_slots(base: str, headers: dict[str, str]) -> dict | None:
-    """Summarize active slots using the native Strata monitor feed."""
-    try:
-        response = requests.get(f"{base}/metrics", timeout=3, headers=headers)
-        response.raise_for_status()
-        payload = response.json()
-    except (requests.RequestException, ValueError):
-        return None
-
-    live = payload.get("live") if isinstance(payload, dict) else None
-    slots = live.get("slots") if isinstance(live, dict) else None
-    if not isinstance(slots, list):
-        return None
-    active = [slot for slot in slots if isinstance(slot, dict)
-              and slot.get("state") in ("reading", "decoding")]
-    if not active:
-        return None
-
-    tokens = [slot.get("generated") for slot in active]
-    rates = [slot.get("tok_s") for slot in active if slot["state"] == "decoding"]
-    return {
-        "count": len(active),
-        "generated": sum(tokens) if all(type(n) is int and n >= 0 for n in tokens) else None,
-        "tok_s": sum(rates) if rates and all(
-            type(rate) in (int, float) and math.isfinite(rate) and rate >= 0 for rate in rates
-        ) else None,
-    }
-
-
 def get_llama() -> dict:
     """Scrape /metrics (+ /slots where available) from whichever LLM is up.
 
@@ -1663,12 +1620,7 @@ def get_llama() -> dict:
 
     llama-server, llama-bolt and llama-companion expose the same llama.cpp
     metrics and normally only one runs at a time (they share the GPU), so
-    probe them in order and use the first that responds.  The Strata
-    tenants alternate with them on the card, speak vLLM's
-    metric names, answer plain /metrics with JSON (their web monitor) so
-    Prometheus text must be requested explicitly, guard /metrics with a
-    bearer key, and have no /slots endpoint. The worker's native monitor
-    provides live slot metrics alongside the Prometheus-derived fields.
+    probe them in order and use the first that responds.
     Returns ``{"server", "running", ...}`` or
     ``{"error": ...}`` — never the URL.
     """
@@ -1679,24 +1631,13 @@ def get_llama() -> dict:
         ("llama-server",    LLAMA_SERVER_URL,    "llamacpp"),
         ("llama-bolt",      LLAMA_BOLT_URL,      "llamacpp"),
         ("llama-companion", LLAMA_COMPANION_URL, "llamacpp"),
-        ("strata",          STRATA_URL,          "vllm"),
-        ("strata-worker",   STRATA_WORKER_URL,   "vllm"),
-        ("strata-qwen4",    STRATA_QWEN4_URL,    "vllm"),
-        ("strata-nano",     STRATA_NANO_URL,     "vllm"),
     ) if url]
     if not candidates:
         return {"error": "no llama server configured"}
 
     for name, base, dialect in candidates:
         try:
-            if dialect == "vllm":
-                # same dialect query + bearer key litellm's idle probe uses
-                headers = {"Authorization": f"Bearer {STRATA_API_KEY}"} if STRATA_API_KEY else {}
-                r = requests.get(f"{base}/metrics?format=prometheus", timeout=3, headers=headers)
-                r.raise_for_status()
-                m = _parse_prometheus(r.text)
-                slots = []
-            elif dialect == "radiance":  # no key: never send Strata's to it
+            if dialect == "radiance":  # no key
                 r = requests.get(f"{base}/metrics", timeout=3)
                 r.raise_for_status()
                 m = _radiance_as_vllm(_parse_prometheus(r.text))
@@ -1716,8 +1657,7 @@ def get_llama() -> dict:
         _LLM_SCRAPE["t"] = 0.0
         return {"error": "llama servers unreachable"}
 
-    tracked = {"llamacpp": _LLM_TRACKED, "vllm": _LLM_TRACKED_VLLM,
-               "radiance": _LLM_TRACKED_RADIANCE}[dialect]
+    tracked = {"llamacpp": _LLM_TRACKED, "radiance": _LLM_TRACKED_RADIANCE}[dialect]
     if _LLM_ACTIVE["name"] != name:
         # A different instance answered than last time (they alternate) — its
         # counters belong to an independent process, so drop every derived
@@ -1741,13 +1681,6 @@ def get_llama() -> dict:
     now = time.monotonic()
     scrape_dt = now - _LLM_SCRAPE["t"] if _LLM_SCRAPE["t"] else 0.0
     _LLM_SCRAPE["t"] = now
-
-    if dialect == "vllm":
-        stats = _vllm_stats(m, prev, name, scrape_dt)
-        stats.update(_STRATA_TENANT_MODELS.get(name, {}))
-        if name == "strata-worker" and stats["requests_processing"]:
-            stats["live_slots"] = _strata_worker_slots(base, headers)
-        return stats
 
     if dialect == "radiance":
         stats = _vllm_stats(m, prev, name, scrape_dt)
@@ -2035,8 +1968,7 @@ def get_features() -> dict:
         "adguard": bool(ADGUARD_URL),
         "ollama":  bool(OLLAMA_URL),
         "llama":   bool(LLAMA_SERVER_URL or LLAMA_BOLT_URL or LLAMA_COMPANION_URL
-                         or STRATA_URL or STRATA_WORKER_URL or STRATA_QWEN4_URL
-                         or STRATA_NANO_URL or RADIANCE_GLIMMER_URL
+                         or RADIANCE_GLIMMER_URL
                          or RADIANCE_QWEN4_URL or RADIANCE_NANO_URL),
         "stream":  bool(STREAM_SPOOL_DIR),
         "security": _security_report_dir() is not None,
