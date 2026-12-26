@@ -1,3 +1,5 @@
+import http.client
+import threading
 import importlib.util
 import os
 import re
@@ -202,6 +204,77 @@ class HostBoundaryTests(unittest.TestCase):
                 result = subprocess.run(["bash", "-c", f'printf "%s" "{expression}"'],
                                         env=env, capture_output=True, text=True, check=True)
                 self.assertEqual(result.stdout, expected)
+
+    def test_only_the_metrics_relay_shares_a_network_with_radiance(self):
+        # the dashboard must neither join Radiance nor need it to start
+        main = yaml.safe_load((ROOT / "docker-compose.yml").read_text())
+        self.assertNotIn("radiance_llm", main["networks"])
+        for service in main["services"].values():
+            self.assertNotIn("radiance_llm", service.get("networks", []))
+        compose = yaml.safe_load((ROOT / "radiance-metrics" / "compose.yml").read_text())
+        self.assertEqual(list(compose["services"]), ["radiance-metrics"])
+        relay = compose["services"]["radiance-metrics"]
+        self.assertEqual(sorted(relay["networks"]), ["dashboard", "radiance_llm"])
+        self.assertIn("mem_limit", relay)
+        self.assertIn("pids_limit", relay)
+        for key in ("ports", "volumes", "env_file", "environment", "pid"):
+            self.assertNotIn(key, relay)
+
+    def test_metrics_relay_serves_only_the_two_metrics_paths(self):
+        sys.path.insert(0, str(ROOT / "app"))
+        import metrics_relay
+        seen = []
+
+        class Upstream(metrics_relay.BaseHTTPRequestHandler):
+            def do_GET(self):
+                seen.append(self.path)
+                if self.path == "/redirect":
+                    self.send_response(302)
+                    self.send_header("Location", "/private")
+                    self.end_headers()
+                    return
+                if self.path == "/bad-redirect":
+                    self.send_response(302)
+                    self.send_header("Location", "http://[x")
+                    self.end_headers()
+                    return
+                self.send_response(200)
+                if self.path == "/cut-short":
+                    self.send_header("Content-Length", "100")
+                self.end_headers()
+                self.wfile.write(b"vllm:num_requests_running 1\n")
+
+            def log_message(self, *args):
+                pass
+
+        def serve(handler):
+            server = metrics_relay.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            self.addCleanup(server.server_close)
+            self.addCleanup(server.shutdown)
+            return server.server_address[1]
+
+        def call(port, path, method="GET"):
+            connection = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            self.addCleanup(connection.close)
+            connection.request(method, path)
+            response = connection.getresponse()
+            return response.status, response.read()
+
+        upstream = f"http://127.0.0.1:{serve(Upstream)}"
+        with patch.dict(metrics_relay.UPSTREAMS, {"/glimmer/metrics": upstream + "/metrics",
+                                                  "/qwen4/metrics": upstream + "/redirect"}):
+            relay = serve(metrics_relay.Handler)
+            self.assertEqual(call(relay, "/glimmer/metrics"), (200, b"vllm:num_requests_running 1\n"))
+            self.assertEqual(call(relay, "/qwen4/metrics")[0], 502)
+            for path in ("/", "/metrics", "/glimmer/metrics?x=1", "/glimmer/v1/models",
+                         "http://homelab-ctrl:7681/api/security"):
+                self.assertEqual(call(relay, path)[0], 404, path)
+            self.assertEqual(call(relay, "/glimmer/metrics", "POST")[0], 501)
+        self.assertEqual(seen, ["/metrics", "/redirect"])
+        for path in ("/bad-redirect", "/cut-short"):
+            with patch.dict(metrics_relay.UPSTREAMS, {"/glimmer/metrics": upstream + path}):
+                self.assertEqual(call(relay, "/glimmer/metrics")[0], 502, path)
 
     def test_main_compose_includes_fail_closed_read_only_mistral_mount(self):
         service = yaml.safe_load((ROOT / "docker-compose.yml").read_text())["services"]["homelab-ctrl"]

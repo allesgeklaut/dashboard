@@ -474,6 +474,22 @@ Do not broaden the loopback binding to work around remote access.
 
 ---
 
+### Radiance on the LLM card (optional)
+
+Radiance publishes no LAN port and has no key. `radiance-metrics/` is a small
+Compose project of its own that passes only its `/metrics` to the dashboard, so
+the dashboard never shares a network with Radiance and starts without it. Start
+it once the dashboard and `../radiance` have created their networks:
+
+```bash
+cd radiance-metrics
+docker compose up -d --build
+```
+
+Run it again after `app/metrics_relay.py` changes.
+
+---
+
 ## 3 — Require Cloudflare Access before publishing
 
 The app is an administrative control panel with no application login. Create

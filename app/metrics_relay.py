@@ -1,0 +1,58 @@
+"""Forward GET /<server>/metrics to one Radiance server, and nothing else.
+
+Radiance has no key and the dashboard's actions have no login, so the two must
+not share a network. This process is the only part of the dashboard stack on
+radiance_llm: it takes no address, header or body from the caller, and follows
+no redirect, so neither side can use it to reach the other.
+"""
+from http.client import HTTPException
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.request import HTTPRedirectHandler, ProxyHandler, build_opener
+
+UPSTREAMS = {
+    "/glimmer/metrics": "http://radiance-glimmer:8000/metrics",
+    "/qwen4/metrics": "http://radiance-qwen4:8000/metrics",
+}
+MAX_BYTES = 4 * 1024 * 1024
+PORT = 8000
+
+
+class _NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, *args):
+        return None  # a 3xx then raises instead of being followed
+
+
+_OPENER = build_opener(ProxyHandler({}), _NoRedirect)
+
+
+class Handler(BaseHTTPRequestHandler):
+    timeout = 10  # seconds a caller may take to send its request
+
+    def do_GET(self):
+        url = UPSTREAMS.get(self.path)
+        if url is None:
+            self.send_error(404)
+            return
+        try:
+            with _OPENER.open(url, timeout=2) as response:
+                body = response.read(MAX_BYTES + 1)
+                cut_short = bool(response.length)  # bytes announced but not sent
+        # stopped, unreachable, redirect (ValueError if its Location is garbage), 4xx/5xx
+        except (OSError, HTTPException, ValueError):
+            self.send_error(502)
+            return
+        if cut_short or len(body) > MAX_BYTES:
+            self.send_error(502)
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "text/plain; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass  # the dashboard polls every two seconds
+
+
+if __name__ == "__main__":
+    ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
