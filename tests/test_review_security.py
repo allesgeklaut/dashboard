@@ -215,6 +215,8 @@ class HostBoundaryTests(unittest.TestCase):
         self.assertEqual(list(compose["services"]), ["radiance-metrics"])
         relay = compose["services"]["radiance-metrics"]
         self.assertEqual(sorted(relay["networks"]), ["dashboard", "radiance_llm"])
+        self.assertIn("mem_limit", relay)
+        self.assertIn("pids_limit", relay)
         for key in ("ports", "volumes", "env_file", "environment", "pid"):
             self.assertNotIn(key, relay)
 
@@ -231,7 +233,14 @@ class HostBoundaryTests(unittest.TestCase):
                     self.send_header("Location", "/private")
                     self.end_headers()
                     return
+                if self.path == "/bad-redirect":
+                    self.send_response(302)
+                    self.send_header("Location", "http://[x")
+                    self.end_headers()
+                    return
                 self.send_response(200)
+                if self.path == "/cut-short":
+                    self.send_header("Content-Length", "100")
                 self.end_headers()
                 self.wfile.write(b"vllm:num_requests_running 1\n")
 
@@ -263,6 +272,9 @@ class HostBoundaryTests(unittest.TestCase):
                 self.assertEqual(call(relay, path)[0], 404, path)
             self.assertEqual(call(relay, "/glimmer/metrics", "POST")[0], 501)
         self.assertEqual(seen, ["/metrics", "/redirect"])
+        for path in ("/bad-redirect", "/cut-short"):
+            with patch.dict(metrics_relay.UPSTREAMS, {"/glimmer/metrics": upstream + path}):
+                self.assertEqual(call(relay, "/glimmer/metrics")[0], 502, path)
 
     def test_main_compose_includes_fail_closed_read_only_mistral_mount(self):
         service = yaml.safe_load((ROOT / "docker-compose.yml").read_text())["services"]["homelab-ctrl"]

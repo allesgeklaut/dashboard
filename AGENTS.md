@@ -33,6 +33,9 @@ Deploy on the server after the user's explicit approval:
 ```bash
 cd /opt/stacks/dashboard
 docker compose up -d --build
+# the Radiance relay is a project of its own (SETUP.md); without it the LLM
+# card shows nothing for Radiance. Needed after app/metrics_relay.py changes.
+docker compose --project-directory radiance-metrics up -d --build
 ```
 
 **Never** merge branches, push to master, or attempt a server deploy without

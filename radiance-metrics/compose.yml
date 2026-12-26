@@ -14,6 +14,8 @@ services:
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
+    mem_limit: 128m       # a container on radiance_llm can open connections at will
+    pids_limit: 64
     networks: [dashboard, radiance_llm]
 
 networks:

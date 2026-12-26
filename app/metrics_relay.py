@@ -36,10 +36,12 @@ class Handler(BaseHTTPRequestHandler):
         try:
             with _OPENER.open(url, timeout=2) as response:
                 body = response.read(MAX_BYTES + 1)
-        except (OSError, HTTPException):  # stopped, unreachable, redirect, 4xx/5xx
+                cut_short = bool(response.length)  # bytes announced but not sent
+        # stopped, unreachable, redirect (ValueError if its Location is garbage), 4xx/5xx
+        except (OSError, HTTPException, ValueError):
             self.send_error(502)
             return
-        if len(body) > MAX_BYTES:
+        if cut_short or len(body) > MAX_BYTES:
             self.send_error(502)
             return
         self.send_response(200)
