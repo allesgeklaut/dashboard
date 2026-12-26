@@ -12,6 +12,7 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, build_opener
 UPSTREAMS = {
     "/glimmer/metrics": "http://radiance-glimmer:8000/metrics",
     "/qwen4/metrics": "http://radiance-qwen4:8000/metrics",
+    "/nano/metrics": "http://radiance-nano:8000/metrics",
 }
 MAX_BYTES = 4 * 1024 * 1024
 PORT = 8000

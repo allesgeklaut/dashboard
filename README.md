@@ -147,7 +147,9 @@ Snapshot and refresh details are in
 ## Tests
 
 ```bash
-PYTHON_DOTENV_DISABLED=1 uv run python -m unittest discover -s tests -v
+# Python 3.12, as in the container; one test fails on 3.14.
+PYTHON_DOTENV_DISABLED=1 uv run --no-project --python 3.12 --with-requirements requirements.txt \
+  python -m unittest discover -s tests -v
 node --test tests/*.test.js
 ```
 

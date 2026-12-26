@@ -41,6 +41,7 @@ STRATA_WORKER_URL = os.getenv("STRATA_WORKER_URL")        # None if not set → 
 STRATA_NANO_URL = os.getenv("STRATA_NANO_URL")            # None if not set → feature disabled
 RADIANCE_GLIMMER_URL = os.getenv("RADIANCE_GLIMMER_URL")  # None if not set → feature disabled
 RADIANCE_QWEN4_URL = os.getenv("RADIANCE_QWEN4_URL")      # None if not set → feature disabled
+RADIANCE_NANO_URL = os.getenv("RADIANCE_NANO_URL")        # None if not set → feature disabled
 STRATA_API_KEY = os.getenv("STRATA_API_KEY")              # bearer for all Strata tenants' /metrics
 STREAM_SPOOL_DIR = os.getenv("STREAM_SPOOL_DIR")  # None if not set → feature disabled
 SECURITY_REPORT_DIR = os.getenv("SECURITY_REPORT_DIR")  # None if not set → feature disabled
@@ -1421,6 +1422,7 @@ _STRATA_TENANT_MODELS = {
 _RADIANCE_MODELS = {
     "radiance-glimmer": {"litellm_model": "muse-glimmer"},
     "radiance-qwen4": {"litellm_model": "qwen4-35b"},
+    "radiance-nano": {"litellm_model": "mistral-5-nano-ultra"},
 }
 
 def _radiance_as_vllm(m: dict[str, float]) -> dict[str, float]:
@@ -1673,6 +1675,7 @@ def get_llama() -> dict:
     candidates = [(name, url.rstrip("/"), dialect) for name, url, dialect in (
         ("radiance-glimmer", RADIANCE_GLIMMER_URL, "radiance"),
         ("radiance-qwen4",   RADIANCE_QWEN4_URL,   "radiance"),
+        ("radiance-nano",    RADIANCE_NANO_URL,    "radiance"),
         ("llama-server",    LLAMA_SERVER_URL,    "llamacpp"),
         ("llama-bolt",      LLAMA_BOLT_URL,      "llamacpp"),
         ("llama-companion", LLAMA_COMPANION_URL, "llamacpp"),
@@ -2034,7 +2037,7 @@ def get_features() -> dict:
         "llama":   bool(LLAMA_SERVER_URL or LLAMA_BOLT_URL or LLAMA_COMPANION_URL
                          or STRATA_URL or STRATA_WORKER_URL or STRATA_QWEN4_URL
                          or STRATA_NANO_URL or RADIANCE_GLIMMER_URL
-                         or RADIANCE_QWEN4_URL),
+                         or RADIANCE_QWEN4_URL or RADIANCE_NANO_URL),
         "stream":  bool(STREAM_SPOOL_DIR),
         "security": _security_report_dir() is not None,
         "health": _health_report_dir() is not None,
