@@ -3694,8 +3694,8 @@ async function fetchLlama() {
       return;
     }
     // Label the active container — llama-server, llama-bolt, llama-companion,
-    // radiance-glimmer, radiance-qwen4 or radiance-nano. For Radiance, model
-    // metadata names the LiteLLM alias.
+    // radiance-glimmer, radiance-qwen4 or strata-nano. For Radiance and Strata,
+    // model metadata names the LiteLLM alias.
     const llamaLabel = document.getElementById('llama-label');
     llamaLabel.textContent = `llm · ${d.server}`;
     const modelIdentity = d.litellm_model ? `LiteLLM: ${d.litellm_model}` : '';

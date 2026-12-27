@@ -1,5 +1,5 @@
-# The dashboard's view of Radiance: passes its /metrics through, and nothing
-# else. A project of its own, so the dashboard starts without Radiance. This is
+# The dashboard's view of Radiance and Strata: passes their /metrics through,
+# and nothing else. A project of its own, so the dashboard starts without Radiance. This is
 # the only container on both networks, which keeps Radiance away from the
 # dashboard's actions. Start it once both networks exist (SETUP.md):
 #   docker compose up -d --build     (in this folder)
@@ -16,6 +16,11 @@ services:
     security_opt: ["no-new-privileges:true"]
     mem_limit: 128m       # a container on radiance_llm can open connections at will
     pids_limit: 64
+    # Strata's /metrics takes its service key (API_KEY); the relay adds it.
+    env_file:
+      - /opt/secrets/strata.env
+    environment:
+      - STRATA_METRICS_URL=${STRATA_METRICS_URL-http://192.168.0.46:8093/metrics?format=prometheus}
     networks: [dashboard, radiance_llm]
 
 networks:

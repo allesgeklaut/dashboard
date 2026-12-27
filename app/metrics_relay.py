@@ -1,19 +1,24 @@
-"""Forward GET /<server>/metrics to one Radiance server, and nothing else.
+"""Forward GET /<server>/metrics to one LLM server, and nothing else.
 
 Radiance has no key and the dashboard's actions have no login, so the two must
 not share a network. This process is the only part of the dashboard stack on
 radiance_llm: it takes no address, header or body from the caller, and follows
 no redirect, so neither side can use it to reach the other.
+
+Strata's Nano (on the LAN) is read the same way. Its /metrics needs the service
+key, which is added here so the dashboard never holds it.
 """
 from http.client import HTTPException
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.request import HTTPRedirectHandler, ProxyHandler, build_opener
+import os
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 UPSTREAMS = {
     "/glimmer/metrics": "http://radiance-glimmer:8000/metrics",
     "/qwen4/metrics": "http://radiance-qwen4:8000/metrics",
-    "/nano/metrics": "http://radiance-nano:8000/metrics",
+    "/nano/metrics": os.environ.get("STRATA_METRICS_URL", ""),
 }
+KEYED_PATH = "/nano/metrics"  # the only upstream that gets API_KEY
 MAX_BYTES = 4 * 1024 * 1024
 PORT = 8000
 
@@ -34,8 +39,10 @@ class Handler(BaseHTTPRequestHandler):
         if url is None:
             self.send_error(404)
             return
+        key = os.environ.get("API_KEY") if self.path == KEYED_PATH else None
+        headers = {"Authorization": "Bearer " + key} if key else {}
         try:
-            with _OPENER.open(url, timeout=2) as response:
+            with _OPENER.open(Request(url, headers=headers), timeout=2) as response:
                 body = response.read(MAX_BYTES + 1)
                 cut_short = bool(response.length)  # bytes announced but not sent
         # stopped, unreachable, redirect (ValueError if its Location is garbage), 4xx/5xx

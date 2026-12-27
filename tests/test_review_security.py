@@ -217,17 +217,22 @@ class HostBoundaryTests(unittest.TestCase):
         self.assertEqual(sorted(relay["networks"]), ["dashboard", "radiance_llm"])
         self.assertIn("mem_limit", relay)
         self.assertIn("pids_limit", relay)
-        for key in ("ports", "volumes", "env_file", "environment", "pid"):
+        for key in ("ports", "volumes", "pid"):
             self.assertNotIn(key, relay)
+        # its one secret is Strata's key; the dashboard itself never gets it
+        self.assertEqual(relay["env_file"], ["/opt/secrets/strata.env"])
+        for service in main["services"].values():
+            self.assertNotIn("/opt/secrets/strata.env", service.get("env_file", []))
 
     def test_metrics_relay_serves_only_the_metrics_paths(self):
         sys.path.insert(0, str(ROOT / "app"))
         import metrics_relay
-        seen = []
+        seen, keys = [], []
 
         class Upstream(metrics_relay.BaseHTTPRequestHandler):
             def do_GET(self):
                 seen.append(self.path)
+                keys.append(self.headers.get("Authorization"))
                 if self.path == "/redirect":
                     self.send_response(302)
                     self.send_header("Location", "/private")
@@ -272,6 +277,14 @@ class HostBoundaryTests(unittest.TestCase):
                 self.assertEqual(call(relay, path)[0], 404, path)
             self.assertEqual(call(relay, "/glimmer/metrics", "POST")[0], 501)
         self.assertEqual(seen, ["/metrics", "/redirect"])
+        # only the Strata upstream is sent the key
+        with patch.dict(metrics_relay.UPSTREAMS, {"/glimmer/metrics": upstream + "/metrics",
+                                                  "/nano/metrics": upstream + "/metrics"}), \
+                patch.dict(os.environ, {"API_KEY": "dummy-key"}):
+            keys.clear()
+            self.assertEqual(call(relay, "/glimmer/metrics")[0], 200)
+            self.assertEqual(call(relay, "/nano/metrics")[0], 200)
+            self.assertEqual(keys, [None, "Bearer dummy-key"])
         for path in ("/bad-redirect", "/cut-short"):
             with patch.dict(metrics_relay.UPSTREAMS, {"/glimmer/metrics": upstream + path}):
                 self.assertEqual(call(relay, "/glimmer/metrics")[0], 502, path)

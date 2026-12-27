@@ -474,12 +474,15 @@ Do not broaden the loopback binding to work around remote access.
 
 ---
 
-### Radiance on the LLM card (optional)
+### Radiance and Strata on the LLM card (optional)
 
 Radiance publishes no LAN port and has no key. `radiance-metrics/` is a small
 Compose project of its own that passes only its `/metrics` to the dashboard, so
-the dashboard never shares a network with Radiance and starts without it. Start
-it once the dashboard and `../radiance` have created their networks:
+the dashboard never shares a network with Radiance and starts without it. It
+passes Strata's `/metrics` (Mistral 5 Nano) the same way and adds the key from
+`/opt/secrets/strata.env`, which the dashboard itself never holds. Change
+`STRATA_METRICS_URL` if Strata is not at `192.168.0.46:8093`. Start the relay
+once the dashboard and `../radiance` have created their networks:
 
 ```bash
 cd radiance-metrics

@@ -183,9 +183,49 @@ class PersistenceAndLlamaTests(unittest.TestCase):
         self.assertEqual(result["server"], "radiance-qwen4")
         self.assertEqual(result["litellm_model"], "qwen4-35b")
 
+    def test_strata_uses_live_gauges_and_sends_no_key(self):
+        def scrape(tok_s=0, read=0, prefill=0, running=1):
+            label = '{model_name="nemochonk-ultra"}'
+            return Mock(text="".join(f"{name}{label} {value}\n" for name, value in (
+                ("vllm:num_requests_running", running),
+                ("vllm:generation_tokens_total", 750),
+                ("vllm:prompt_tokens_total", 5000),
+                ("vllm:prefix_cache_hits_total", 4000),
+                ("vllm:prefix_cache_queries_total", 5000),
+                ("vllm:inter_token_latency_seconds_sum", 0.5),  # counts requests
+                ("vllm:inter_token_latency_seconds_count", 4),
+                ("strata:totals_decode_seconds_total", 15),
+                ("strata:totals_prompt_seconds_total", 2),
+                ("strata:live_tok_s", tok_s),
+                ("strata:live_prompt_read", read),
+                ("strata:live_prefill_tok_s_mean", prefill),
+            )))
+
+        names = ("RADIANCE_GLIMMER_URL", "RADIANCE_QWEN4_URL", "LLAMA_SERVER_URL",
+                 "LLAMA_BOLT_URL", "LLAMA_COMPANION_URL")
+        with patch.multiple(core, STRATA_NANO_URL="http://relay.invalid/nano",
+                            **{name: "" for name in names}), \
+                patch.object(core, "_LLM_ACTIVE", {"name": None}), \
+                patch.object(core.requests, "get",
+                             side_effect=[scrape(read=4096, prefill=1100),
+                                          scrape(tok_s=45, prefill=1100),
+                                          scrape(running=0)]) as get:
+            reading, writing, idle = [core.get_llama() for _ in range(3)]
+        self.assertEqual(get.call_args.args[0], "http://relay.invalid/nano/metrics")
+        self.assertNotIn("headers", get.call_args.kwargs)
+        self.assertEqual(reading["server"], "strata-nano")
+        self.assertEqual(reading["litellm_model"], "mistral-5-nano-ultra")
+        self.assertEqual((reading["phase"], reading["prompt_tps"]), ("prompt", 1100))
+        self.assertEqual((writing["phase"], writing["gen_tps"]), ("generation", 45))
+        self.assertIsNone(writing["prompt_tps"])          # old gauge value
+        self.assertEqual(writing["gen_tps_avg"], 50.0)    # 750 tokens in 15 s
+        self.assertEqual(writing["prompt_tps_avg"], 500.0)  # 1000 uncached in 2 s
+        self.assertEqual(writing["cache_hit"], 0.8)
+        self.assertEqual((idle["phase"], idle["gen_tps"]), ("idle", None))
+
     def test_llama_feature_is_enabled_by_each_radiance_url_alone(self):
         names = ("LLAMA_SERVER_URL", "LLAMA_BOLT_URL", "LLAMA_COMPANION_URL",
-                 "RADIANCE_GLIMMER_URL", "RADIANCE_QWEN4_URL", "RADIANCE_NANO_URL")
+                 "RADIANCE_GLIMMER_URL", "RADIANCE_QWEN4_URL", "STRATA_NANO_URL")
         for setting in names[3:]:
             with self.subTest(setting=setting), patch.multiple(
                     core, **{name: "http://llm.invalid" if name == setting else "" for name in names}):

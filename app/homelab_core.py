@@ -37,7 +37,7 @@ LLAMA_BOLT_URL = os.getenv("LLAMA_BOLT_URL")              # None if not set → 
 LLAMA_COMPANION_URL = os.getenv("LLAMA_COMPANION_URL")    # None if not set → feature disabled
 RADIANCE_GLIMMER_URL = os.getenv("RADIANCE_GLIMMER_URL")  # None if not set → feature disabled
 RADIANCE_QWEN4_URL = os.getenv("RADIANCE_QWEN4_URL")      # None if not set → feature disabled
-RADIANCE_NANO_URL = os.getenv("RADIANCE_NANO_URL")        # None if not set → feature disabled
+STRATA_NANO_URL = os.getenv("STRATA_NANO_URL")            # None if not set → feature disabled
 STREAM_SPOOL_DIR = os.getenv("STREAM_SPOOL_DIR")  # None if not set → feature disabled
 SECURITY_REPORT_DIR = os.getenv("SECURITY_REPORT_DIR")  # None if not set → feature disabled
 HEALTH_REPORT_DIR = os.getenv("HEALTH_REPORT_DIR")  # None if not set → feature disabled
@@ -1408,7 +1408,6 @@ _LLM_ACTIVE = {"name": None}     # which instance the cached baselines belong to
 _RADIANCE_MODELS = {
     "radiance-glimmer": {"litellm_model": "muse-glimmer"},
     "radiance-qwen4": {"litellm_model": "qwen4-35b"},
-    "radiance-nano": {"litellm_model": "mistral-5-nano-ultra"},
 }
 
 def _radiance_as_vllm(m: dict[str, float]) -> dict[str, float]:
@@ -1460,6 +1459,50 @@ def _radiance_prefill(stats: dict, m: dict[str, float], prev: dict[str, float]) 
             stats["phase"] = "prompt"
         elif stats["phase"] == "prompt":  # a request just ended
             stats["phase"] = "processing" if stats["requests_processing"] else "idle"
+
+def _strata_stats(m: dict[str, float], name: str) -> dict:
+    """Strata's Nano, from its live gauges.
+
+    Its vllm:* token counters only move when a request ends, and its latency
+    histograms count requests, not tokens. So the current speeds are Strata's
+    live gauges, and the averages are completed tokens over its own timers.
+    """
+    live_gen = m.get("strata:live_tok_s", 0)
+    reading = m.get("strata:live_prompt_read", 0) > 0
+    live_prefill = m.get("strata:live_prefill_tok_s_mean", 0)
+    running = int(m.get("vllm:num_requests_running", 0))
+    if live_gen > 0:
+        phase = "generation"
+    elif reading:
+        phase = "prompt"
+    else:
+        phase = "processing" if running else "idle"
+
+    generated = m.get("vllm:generation_tokens_total", 0)
+    prompt = m.get("vllm:prompt_tokens_total", 0)
+    hits = m.get("vllm:prefix_cache_hits_total", 0)
+    queries = m.get("vllm:prefix_cache_queries_total", 0)
+    decode_s = m.get("strata:totals_decode_seconds_total", 0)
+    prompt_s = m.get("strata:totals_prompt_seconds_total", 0)
+    draft = m.get("vllm:spec_decode_num_draft_tokens_total", 0)
+    accepted = m.get("vllm:spec_decode_num_accepted_tokens_total", 0)
+    return {
+        "server":              name,
+        "litellm_model":       "mistral-5-nano-ultra",
+        "running":             True,
+        "phase":               phase,
+        "gen_tps":             live_gen if live_gen > 0 else None,
+        "gen_tps_avg":         generated / decode_s if generated > 0 and decode_s > 0 else None,
+        "prompt_tps":          live_prefill if reading and live_prefill > 0 else None,
+        "prompt_tps_avg":      (prompt - hits) / prompt_s if prompt > hits and prompt_s > 0 else None,
+        "tokens_predicted":    int(generated),
+        "prompt_tokens":       int(prompt),
+        "requests_processing": running,
+        "requests_deferred":   int(m.get("vllm:num_requests_waiting", 0)),
+        "draft_accept":        accepted / draft if draft > 0 else None,
+        "draft_tokens":        int(draft),
+        "cache_hit":           hits / queries if queries > 0 else None,
+    }
 
 def _llm_restarted(m: dict[str, float], tracked: tuple[str, ...] = _LLM_TRACKED) -> bool:
     """Detect a decrease from the previous scrape, even after an initial zero."""
@@ -1615,8 +1658,9 @@ def _vllm_stats(m: dict[str, float], prev: dict[str, float], name: str, dt: floa
 def get_llama() -> dict:
     """Scrape /metrics (+ /slots where available) from whichever LLM is up.
 
-    The Radiance containers are probed first, without a key, and reuse the
-    vLLM mapping after their counters are renamed.
+    The Radiance containers are probed first and reuse the vLLM mapping after
+    their counters are renamed; then Strata's Nano. The relay serves both, so
+    no key is sent from here.
 
     llama-server, llama-bolt and llama-companion expose the same llama.cpp
     metrics and normally only one runs at a time (they share the GPU), so
@@ -1627,7 +1671,7 @@ def get_llama() -> dict:
     candidates = [(name, url.rstrip("/"), dialect) for name, url, dialect in (
         ("radiance-glimmer", RADIANCE_GLIMMER_URL, "radiance"),
         ("radiance-qwen4",   RADIANCE_QWEN4_URL,   "radiance"),
-        ("radiance-nano",    RADIANCE_NANO_URL,    "radiance"),
+        ("strata-nano",      STRATA_NANO_URL,      "strata"),
         ("llama-server",    LLAMA_SERVER_URL,    "llamacpp"),
         ("llama-bolt",      LLAMA_BOLT_URL,      "llamacpp"),
         ("llama-companion", LLAMA_COMPANION_URL, "llamacpp"),
@@ -1637,10 +1681,12 @@ def get_llama() -> dict:
 
     for name, base, dialect in candidates:
         try:
-            if dialect == "radiance":  # no key
+            if dialect in ("radiance", "strata"):  # no key
                 r = requests.get(f"{base}/metrics", timeout=3)
                 r.raise_for_status()
-                m = _radiance_as_vllm(_parse_prometheus(r.text))
+                m = _parse_prometheus(r.text)
+                if dialect == "radiance":
+                    m = _radiance_as_vllm(m)
                 slots = []
             else:
                 r = requests.get(f"{base}/metrics", timeout=3)
@@ -1657,7 +1703,8 @@ def get_llama() -> dict:
         _LLM_SCRAPE["t"] = 0.0
         return {"error": "llama servers unreachable"}
 
-    tracked = {"llamacpp": _LLM_TRACKED, "radiance": _LLM_TRACKED_RADIANCE}[dialect]
+    tracked = {"llamacpp": _LLM_TRACKED, "radiance": _LLM_TRACKED_RADIANCE,
+               "strata": ()}[dialect]  # Strata needs no deltas
     if _LLM_ACTIVE["name"] != name:
         # A different instance answered than last time (they alternate) — its
         # counters belong to an independent process, so drop every derived
@@ -1681,6 +1728,9 @@ def get_llama() -> dict:
     now = time.monotonic()
     scrape_dt = now - _LLM_SCRAPE["t"] if _LLM_SCRAPE["t"] else 0.0
     _LLM_SCRAPE["t"] = now
+
+    if dialect == "strata":
+        return _strata_stats(m, name)
 
     if dialect == "radiance":
         stats = _vllm_stats(m, prev, name, scrape_dt)
@@ -1969,7 +2019,7 @@ def get_features() -> dict:
         "ollama":  bool(OLLAMA_URL),
         "llama":   bool(LLAMA_SERVER_URL or LLAMA_BOLT_URL or LLAMA_COMPANION_URL
                          or RADIANCE_GLIMMER_URL
-                         or RADIANCE_QWEN4_URL or RADIANCE_NANO_URL),
+                         or RADIANCE_QWEN4_URL or STRATA_NANO_URL),
         "stream":  bool(STREAM_SPOOL_DIR),
         "security": _security_report_dir() is not None,
         "health": _health_report_dir() is not None,
