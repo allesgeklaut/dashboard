@@ -1420,6 +1420,26 @@ class HttpSecurityTests(unittest.TestCase):
         self.assertLess(elapsed, 0.6)
         self.assertTrue(closed.wait(2), "cancelled response/client was not closed")
 
+    def test_resolver_worker_runs_tasks_and_skips_cancelled_work(self):
+        release = threading.Event()
+        entered = threading.Event()
+
+        def block():
+            entered.set()
+            release.wait(5)
+
+        with benchmarks._DaemonThreadPoolExecutor(max_workers=1) as pool:
+            pool.submit(block)
+            skipped = Mock()
+            try:
+                self.assertTrue(entered.wait(2))
+                self.assertTrue(pool.submit(skipped).cancel())
+                worker = pool.submit(threading.current_thread)
+            finally:
+                release.set()
+            self.assertTrue(worker.result(timeout=2).daemon)
+            skipped.assert_not_called()
+
     def test_blocked_dns_lookup_cannot_extend_the_synchronous_deadline(self):
         release = threading.Event()
         entered = threading.Event()

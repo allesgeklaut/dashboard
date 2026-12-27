@@ -50,6 +50,7 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
+import concurrent.futures.thread
 import csv
 import inspect
 import io
@@ -63,9 +64,11 @@ import tempfile
 import threading
 import time
 import unicodedata
+import weakref
 from dataclasses import dataclass
 from datetime import date as _date
 from email.utils import parsedate_to_datetime
+from typing import cast
 from urllib.parse import urlsplit
 
 import httpx
@@ -652,27 +655,24 @@ class _DaemonThreadPoolExecutor(concurrent.futures.ThreadPoolExecutor):
         num_threads = len(self._threads)
         if num_threads >= self._max_workers:
             return
+        # Use CPython's worker loop so cancellation and task execution match
+        # the executor. Python 3.14 moved initialization into a worker context.
+        # CPython uses None as the wake-up sentinel for a collected executor.
+        work_queue = cast(queue.SimpleQueue[object], self._work_queue)
+        ref = weakref.ref(self, lambda _: work_queue.put(None))
+        create_context = getattr(self, "_create_worker_context", None)
+        if create_context is None:
+            args = (ref, work_queue, self._initializer, self._initargs)
+        else:
+            args = (ref, create_context(), work_queue)
         thread = threading.Thread(
-            target=self._daemon_worker,
+            target=concurrent.futures.thread._worker,
+            args=args,
             name=f"{self._thread_name_prefix}_{num_threads}",
             daemon=True,
         )
         thread.start()
-        self._threads.add(thread)
-
-    def _daemon_worker(self) -> None:
-        while True:
-            try:
-                work_item = self._work_queue.get_nowait()
-            except queue.Empty:
-                self._idle_semaphore.release()
-                work_item = self._work_queue.get(block=True)
-            if work_item is not None:
-                work_item.run()
-                continue
-            if self._shutdown:
-                self._work_queue.put(None)  # wake other workers
-                return
+        cast(set[threading.Thread], self._threads).add(thread)
 
     def shutdown(self, wait: bool = True, *, cancel_futures: bool = False) -> None:
         # Never join: a blocked resolver must not delay shutdown.  The shared
