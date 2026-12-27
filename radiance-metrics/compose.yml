@@ -16,9 +16,10 @@ services:
     security_opt: ["no-new-privileges:true"]
     mem_limit: 128m       # a container on radiance_llm can open connections at will
     pids_limit: 64
-    # Strata's /metrics takes its service key (API_KEY); the relay adds it.
+    # Without a Strata key, only Glimmer and Qwen4 metrics are available.
     env_file:
-      - /opt/secrets/strata.env
+      - path: /opt/secrets/strata.env
+        required: false
     environment:
       - STRATA_METRICS_URL=${STRATA_METRICS_URL-http://192.168.0.46:8093/metrics?format=prometheus}
     networks: [dashboard, radiance_llm]

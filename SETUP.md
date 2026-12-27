@@ -476,20 +476,28 @@ Do not broaden the loopback binding to work around remote access.
 
 ### Radiance and Strata on the LLM card (optional)
 
-Radiance publishes no LAN port and has no key. `radiance-metrics/` is a small
-Compose project of its own that passes only its `/metrics` to the dashboard, so
-the dashboard never shares a network with Radiance and starts without it. It
-passes Strata's `/metrics` (Mistral 5 Nano) the same way and adds the key from
-`/opt/secrets/strata.env`, which the dashboard itself never holds. Change
-`STRATA_METRICS_URL` if Strata is not at `192.168.0.46:8093`. Start the relay
-once the dashboard and `../radiance` have created their networks:
+Radiance publishes no LAN port and has no key. `radiance-metrics/` is a
+separate relay that forwards only metrics, so the dashboard can start without
+Radiance and stays off its network. The relay requires Docker Compose 2.24+
+for optional `env_file` support.
+
+For Strata (Mistral 5 Nano), the relay loads `API_KEY` from
+`/opt/secrets/strata.env`. The dashboard service does not load this file.
+Without the file or key, `/nano/metrics` returns 404 and Glimmer and Qwen4
+remain available. To skip the probe, set `STRATA_NANO_URL=` in the dashboard
+`.env`. To change Strata's address, set `STRATA_METRICS_URL` in the relay's
+environment. Keep the `/metrics?format=prometheus` suffix and use a trusted
+network: the default `http://192.168.0.46:8093` connection sends the key in
+plain text.
+
+Start the relay once the dashboard and `../radiance` have created their networks:
 
 ```bash
 cd radiance-metrics
 docker compose up -d --build
 ```
 
-Run it again after `app/metrics_relay.py` changes.
+Run it again after changes to `app/metrics_relay.py`, the key or the upstream URL.
 
 ---
 

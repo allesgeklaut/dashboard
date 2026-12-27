@@ -6,7 +6,7 @@ radiance_llm: it takes no address, header or body from the caller, and follows
 no redirect, so neither side can use it to reach the other.
 
 Strata's Nano (on the LAN) is read the same way. Its /metrics needs the service
-key, which is added here so the dashboard never holds it.
+key, which is added here so the dashboard does not need it in its configuration.
 """
 from http.client import HTTPException
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -36,10 +36,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         url = UPSTREAMS.get(self.path)
-        if url is None:
+        key = os.environ.get("API_KEY", "").strip() if self.path == KEYED_PATH else None
+        if not url or key == "":
             self.send_error(404)
             return
-        key = os.environ.get("API_KEY") if self.path == KEYED_PATH else None
         headers = {"Authorization": "Bearer " + key} if key else {}
         try:
             with _OPENER.open(Request(url, headers=headers), timeout=2) as response:

@@ -1467,10 +1467,16 @@ def _strata_stats(m: dict[str, float], name: str) -> dict:
     histograms count requests, not tokens. So the current speeds are Strata's
     live gauges, and the averages are completed tokens over its own timers.
     """
+    # Both gauges are always present, even while idle. A JSON /metrics
+    # response or a partial scrape must not hide a later server in the list.
+    for gauge in ("vllm:num_requests_running", "vllm:num_requests_waiting"):
+        value = m.get(gauge, math.nan)
+        if not math.isfinite(value) or value < 0 or not float(value).is_integer():
+            raise ValueError(f"invalid Strata gauge: {gauge}")
     live_gen = m.get("strata:live_tok_s", 0)
     reading = m.get("strata:live_prompt_read", 0) > 0
     live_prefill = m.get("strata:live_prefill_tok_s_mean", 0)
-    running = int(m.get("vllm:num_requests_running", 0))
+    running = int(m["vllm:num_requests_running"])
     if live_gen > 0:
         phase = "generation"
     elif reading:
@@ -1486,7 +1492,7 @@ def _strata_stats(m: dict[str, float], name: str) -> dict:
     prompt_s = m.get("strata:totals_prompt_seconds_total", 0)
     draft = m.get("vllm:spec_decode_num_draft_tokens_total", 0)
     accepted = m.get("vllm:spec_decode_num_accepted_tokens_total", 0)
-    return {
+    stats = {
         "server":              name,
         "litellm_model":       "mistral-5-nano-ultra",
         "running":             True,
@@ -1498,11 +1504,14 @@ def _strata_stats(m: dict[str, float], name: str) -> dict:
         "tokens_predicted":    int(generated),
         "prompt_tokens":       int(prompt),
         "requests_processing": running,
-        "requests_deferred":   int(m.get("vllm:num_requests_waiting", 0)),
+        "requests_deferred":   int(m["vllm:num_requests_waiting"]),
         "draft_accept":        accepted / draft if draft > 0 else None,
         "draft_tokens":        int(draft),
         "cache_hit":           hits / queries if queries > 0 else None,
     }
+    if any(isinstance(v, float) and not math.isfinite(v) for v in stats.values()):
+        raise ValueError("non-finite Strata reading")
+    return stats
 
 def _llm_restarted(m: dict[str, float], tracked: tuple[str, ...] = _LLM_TRACKED) -> bool:
     """Detect a decrease from the previous scrape, even after an initial zero."""
@@ -1679,19 +1688,18 @@ def get_llama() -> dict:
     if not candidates:
         return {"error": "no llama server configured"}
 
+    strata_stats = None
     for name, base, dialect in candidates:
         try:
-            if dialect in ("radiance", "strata"):  # no key
-                r = requests.get(f"{base}/metrics", timeout=3)
-                r.raise_for_status()
-                m = _parse_prometheus(r.text)
-                if dialect == "radiance":
-                    m = _radiance_as_vllm(m)
-                slots = []
+            r = requests.get(f"{base}/metrics", timeout=3)
+            r.raise_for_status()
+            m = _parse_prometheus(r.text)
+            slots = []
+            if dialect == "strata":
+                strata_stats = _strata_stats(m, name)
+            elif dialect == "radiance":
+                m = _radiance_as_vllm(m)
             else:
-                r = requests.get(f"{base}/metrics", timeout=3)
-                r.raise_for_status()
-                m = _parse_prometheus(r.text)
                 slots = requests.get(f"{base}/slots", timeout=3).json()
                 if not isinstance(slots, list):
                     slots = []
@@ -1729,8 +1737,8 @@ def get_llama() -> dict:
     scrape_dt = now - _LLM_SCRAPE["t"] if _LLM_SCRAPE["t"] else 0.0
     _LLM_SCRAPE["t"] = now
 
-    if dialect == "strata":
-        return _strata_stats(m, name)
+    if strata_stats is not None:
+        return strata_stats
 
     if dialect == "radiance":
         stats = _vllm_stats(m, prev, name, scrape_dt)

@@ -188,6 +188,7 @@ class PersistenceAndLlamaTests(unittest.TestCase):
             label = '{model_name="nemochonk-ultra"}'
             return Mock(text="".join(f"{name}{label} {value}\n" for name, value in (
                 ("vllm:num_requests_running", running),
+                ("vllm:num_requests_waiting", 0),
                 ("vllm:generation_tokens_total", 750),
                 ("vllm:prompt_tokens_total", 5000),
                 ("vllm:prefix_cache_hits_total", 4000),
@@ -222,6 +223,27 @@ class PersistenceAndLlamaTests(unittest.TestCase):
         self.assertEqual(writing["prompt_tps_avg"], 500.0)  # 1000 uncached in 2 s
         self.assertEqual(writing["cache_hit"], 0.8)
         self.assertEqual((idle["phase"], idle["gen_tps"]), ("idle", None))
+
+    def test_bad_strata_scrape_falls_through_to_bolt(self):
+        running = "vllm:num_requests_running 1\n"
+        waiting = "vllm:num_requests_waiting 0\n"
+        for body in ('{"live":{"state":"generating"}}', running, waiting,
+                     waiting + "vllm:num_requests_running NaN\n",
+                     running + "vllm:num_requests_waiting +Inf\n",
+                     running + "vllm:num_requests_waiting -1\n",
+                     waiting + "vllm:num_requests_running 0.5\n",
+                     running + waiting + "vllm:generation_tokens_total NaN\n",
+                     running + waiting + "strata:live_tok_s +Inf\n"):
+            bolt = Mock(text="llamacpp:tokens_predicted_total 42\n")
+            with self.subTest(body=body), patch.multiple(
+                    core, STRATA_NANO_URL="http://relay.invalid/nano", LLAMA_BOLT_URL="http://bolt.invalid",
+                    RADIANCE_GLIMMER_URL="", RADIANCE_QWEN4_URL="", LLAMA_SERVER_URL="", LLAMA_COMPANION_URL="",
+                    _LLM_ACTIVE={"name": None}, _LLM_LAST={}, _LLM_AVG={}, _LLM_COUNTERS={},
+                    _LLM_SCRAPE={"t": 0.0}, _LLM_SLOT={}), \
+                    patch.object(core.requests, "get", side_effect=[Mock(text=body), bolt, Mock(json=lambda: [])]):
+                result = core.get_llama()
+                self.assertEqual((result["server"], result["tokens_predicted"]), ("llama-bolt", 42))
+                self.assertEqual(core._LLM_ACTIVE["name"], "llama-bolt")
 
     def test_llama_feature_is_enabled_by_each_radiance_url_alone(self):
         names = ("LLAMA_SERVER_URL", "LLAMA_BOLT_URL", "LLAMA_COMPANION_URL",

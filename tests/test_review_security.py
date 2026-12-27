@@ -219,10 +219,11 @@ class HostBoundaryTests(unittest.TestCase):
         self.assertIn("pids_limit", relay)
         for key in ("ports", "volumes", "pid"):
             self.assertNotIn(key, relay)
-        # its one secret is Strata's key; the dashboard itself never gets it
-        self.assertEqual(relay["env_file"], ["/opt/secrets/strata.env"])
+        # Only the relay loads the optional Strata env file.
+        self.assertEqual(relay["env_file"], [{"path": "/opt/secrets/strata.env", "required": False}])
         for service in main["services"].values():
-            self.assertNotIn("/opt/secrets/strata.env", service.get("env_file", []))
+            for entry in service.get("env_file", []):
+                self.assertNotEqual(entry["path"] if isinstance(entry, dict) else entry, "/opt/secrets/strata.env")
 
     def test_metrics_relay_serves_only_the_metrics_paths(self):
         sys.path.insert(0, str(ROOT / "app"))
@@ -277,6 +278,17 @@ class HostBoundaryTests(unittest.TestCase):
                 self.assertEqual(call(relay, path)[0], 404, path)
             self.assertEqual(call(relay, "/glimmer/metrics", "POST")[0], 501)
         self.assertEqual(seen, ["/metrics", "/redirect"])
+        # Without a key, Nano is disabled locally; Radiance stays available.
+        with patch.dict(metrics_relay.UPSTREAMS, {"/nano/metrics": upstream + "/nano",
+                                                  "/qwen4/metrics": upstream + "/metrics"}), \
+                patch.dict(os.environ):
+            os.environ.pop("API_KEY", None)
+            seen.clear()
+            self.assertEqual(call(relay, "/nano/metrics")[0], 404)
+            os.environ["API_KEY"] = "  "
+            self.assertEqual(call(relay, "/nano/metrics")[0], 404)
+            self.assertEqual(call(relay, "/qwen4/metrics")[0], 200)
+            self.assertEqual(seen, ["/metrics"])
         # only the Strata upstream is sent the key
         with patch.dict(metrics_relay.UPSTREAMS, {"/glimmer/metrics": upstream + "/metrics",
                                                   "/nano/metrics": upstream + "/metrics"}), \
@@ -285,6 +297,8 @@ class HostBoundaryTests(unittest.TestCase):
             self.assertEqual(call(relay, "/glimmer/metrics")[0], 200)
             self.assertEqual(call(relay, "/nano/metrics")[0], 200)
             self.assertEqual(keys, [None, "Bearer dummy-key"])
+            metrics_relay.UPSTREAMS["/nano/metrics"] = ""
+            self.assertEqual(call(relay, "/nano/metrics")[0], 404)
         for path in ("/bad-redirect", "/cut-short"):
             with patch.dict(metrics_relay.UPSTREAMS, {"/glimmer/metrics": upstream + path}):
                 self.assertEqual(call(relay, "/glimmer/metrics")[0], 502, path)
