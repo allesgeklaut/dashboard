@@ -24,6 +24,7 @@ services:
       - RADIANCE_GLIMMER_URL=${RADIANCE_GLIMMER_URL-http://radiance-metrics:8000/glimmer}
       - RADIANCE_QWEN4_URL=${RADIANCE_QWEN4_URL-http://radiance-metrics:8000/qwen4}
       - PYROCLAST_NANO_URL=${PYROCLAST_NANO_URL-http://radiance-metrics:8000/pyroclast}
+      - PYROCLAST_QWEN4_URL=${PYROCLAST_QWEN4_URL-http://radiance-metrics:8000/pyroclast-qwen4}
       - STRATA_NANO_URL=${STRATA_NANO_URL-http://radiance-metrics:8000/nano}
       # Go subscription panel is opt-in; LiteLLM inventory stays configured.
       - OPENCODE_GO_ENABLED=${OPENCODE_GO_ENABLED:-false}

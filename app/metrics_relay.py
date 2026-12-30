@@ -19,6 +19,8 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_ope
 UPSTREAMS = {
     "/glimmer/metrics": "http://radiance-glimmer:8000/metrics",
     "/qwen4/metrics": "http://radiance-qwen4:8000/metrics",
+    "/pyroclast-qwen4/metrics": "http://pyroclast-qwen4:8083/metrics",
+    "/pyroclast-qwen4/stats": "http://pyroclast-qwen4:8083/stats",
     "/pyroclast/metrics": "http://pyroclast-nano:8083/metrics",
     "/pyroclast/stats": "http://pyroclast-nano:8083/stats",
     "/nano/metrics": os.environ.get("STRATA_METRICS_URL", ""),

@@ -181,7 +181,7 @@ class PersistenceAndLlamaTests(unittest.TestCase):
                 patch.object(core.requests, "get", side_effect=[OSError("glimmer down"), metrics]):
             result = core.get_llama()
         self.assertEqual(result["server"], "radiance-qwen4")
-        self.assertEqual(result["litellm_model"], "qwen4-35b")
+        self.assertNotIn("litellm_model", result)
 
     def test_strata_uses_live_gauges_and_sends_no_key(self):
         def scrape(tok_s=0, read=0, prefill=0, running=1):
@@ -287,6 +287,17 @@ class PersistenceAndLlamaTests(unittest.TestCase):
         self.assertEqual((idle["gen_tps"], idle["gen_tps_avg"]), (75.0, 75.0))
         self.assertEqual((idle["draft_accept"], idle["cache_hit"]), (0.5, 0.1))
 
+    def test_pyroclast_qwen4_owns_the_existing_alias(self):
+        base = "http://relay.invalid/pyroclast-qwen4"
+        with patch.multiple(core, PYROCLAST_QWEN4_URL=base, RADIANCE_GLIMMER_URL="",
+                            _LLM_ACTIVE={"name": None}, _LLM_LAST={}, _LLM_AVG={},
+                            _LLM_COUNTERS={}, _LLM_SCRAPE={"t": 0.0}, _LLM_SLOT={}), \
+                patch.object(core.requests, "get", side_effect=self._pyroclast(written=35)) as get:
+            result = core.get_llama()
+        self.assertEqual([c.args[0] for c in get.call_args_list], [base+"/metrics", base+"/stats"])
+        self.assertEqual((result["server"], result["litellm_model"], result["tokens_predicted"]),
+                         ("pyroclast-qwen4", "qwen4-35b", 35))
+
     def test_bad_pyroclast_stats_fall_through_to_bolt(self):
         good_metrics, _ = self._pyroclast()
         fine = {"read": [0, 0], "tokens_total": 0, "decoding": 0, "active": 0}
@@ -308,7 +319,8 @@ class PersistenceAndLlamaTests(unittest.TestCase):
 
     def test_llama_feature_is_enabled_by_each_radiance_url_alone(self):
         names = ("LLAMA_SERVER_URL", "LLAMA_BOLT_URL", "LLAMA_COMPANION_URL",
-                 "RADIANCE_GLIMMER_URL", "RADIANCE_QWEN4_URL", "PYROCLAST_NANO_URL", "STRATA_NANO_URL")
+                 "RADIANCE_GLIMMER_URL", "RADIANCE_QWEN4_URL", "PYROCLAST_NANO_URL",
+                 "PYROCLAST_QWEN4_URL", "STRATA_NANO_URL")
         for setting in names[3:]:
             with self.subTest(setting=setting), patch.multiple(
                     core, **{name: "http://llm.invalid" if name == setting else "" for name in names}):

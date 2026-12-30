@@ -482,6 +482,8 @@ without them and stays off their networks. The relay requires Docker Compose 2.2
 for optional `env_file` support.
 
 Mistral 5 Nano runs on Pyroclast; set `PYROCLAST_NANO_URL=` to skip it.
+Qwen4 runs on Pyroclast (`PYROCLAST_QWEN4_URL`). The Radiance Qwen4 probe
+still shows the old container if started manually, without a LiteLLM alias.
 
 For Strata, which can still be started by hand, the relay loads `API_KEY` from
 `/opt/secrets/strata.env`. The dashboard service does not load this file.

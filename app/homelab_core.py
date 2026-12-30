@@ -39,6 +39,7 @@ RADIANCE_GLIMMER_URL = os.getenv("RADIANCE_GLIMMER_URL")  # None if not set → 
 RADIANCE_QWEN4_URL = os.getenv("RADIANCE_QWEN4_URL")      # None if not set → feature disabled
 STRATA_NANO_URL = os.getenv("STRATA_NANO_URL")            # None if not set → feature disabled
 PYROCLAST_NANO_URL = os.getenv("PYROCLAST_NANO_URL")      # None if not set → feature disabled
+PYROCLAST_QWEN4_URL = os.getenv("PYROCLAST_QWEN4_URL")
 STREAM_SPOOL_DIR = os.getenv("STREAM_SPOOL_DIR")  # None if not set → feature disabled
 SECURITY_REPORT_DIR = os.getenv("SECURITY_REPORT_DIR")  # None if not set → feature disabled
 HEALTH_REPORT_DIR = os.getenv("HEALTH_REPORT_DIR")  # None if not set → feature disabled
@@ -1410,7 +1411,11 @@ _LLM_ACTIVE = {"name": None}     # which instance the cached baselines belong to
 # Radiance containers and the LiteLLM model each one serves.
 _RADIANCE_MODELS = {
     "radiance-glimmer": {"litellm_model": "muse-glimmer"},
-    "radiance-qwen4": {"litellm_model": "qwen4-35b"},
+    "radiance-qwen4": {},  # manual fallback, no LiteLLM route
+}
+_PYROCLAST_MODELS = {
+    "pyroclast-nano": "mistral-5-nano-ultra",
+    "pyroclast-qwen4": "qwen4-35b",
 }
 
 def _radiance_as_vllm(m: dict[str, float]) -> dict[str, float]:
@@ -1571,7 +1576,7 @@ def _pyroclast_stats(stats: dict, m: dict[str, float], prev: dict[str, float],
     draft, accepted = last.get("draft_n", 0), last.get("draft_n_accepted", 0)
     return {
         "server":              name,
-        "litellm_model":       "mistral-5-nano-ultra",
+        "litellm_model":       _PYROCLAST_MODELS[name],
         "running":             True,
         "phase":               phase,
         "gen_tps":             gen_tps,
@@ -1742,7 +1747,7 @@ def get_llama() -> dict:
     """Scrape /metrics (+ /slots where available) from whichever LLM is up.
 
     The Radiance containers are probed first and reuse the vLLM mapping after
-    their counters are renamed; then Nano on Pyroclast, then on Strata. The
+    their counters are renamed; then Pyroclast and Strata. The
     relay serves all of them, so no key is sent from here.
 
     llama-server, llama-bolt and llama-companion expose the same llama.cpp
@@ -1753,6 +1758,7 @@ def get_llama() -> dict:
     """
     candidates = [(name, url.rstrip("/"), dialect) for name, url, dialect in (
         ("radiance-glimmer", RADIANCE_GLIMMER_URL, "radiance"),
+        ("pyroclast-qwen4",  PYROCLAST_QWEN4_URL,  "pyroclast"),
         ("radiance-qwen4",   RADIANCE_QWEN4_URL,   "radiance"),
         ("pyroclast-nano",   PYROCLAST_NANO_URL,   "pyroclast"),
         ("strata-nano",      STRATA_NANO_URL,      "strata"),
@@ -2112,7 +2118,8 @@ def get_features() -> dict:
         "ollama":  bool(OLLAMA_URL),
         "llama":   bool(LLAMA_SERVER_URL or LLAMA_BOLT_URL or LLAMA_COMPANION_URL
                          or RADIANCE_GLIMMER_URL
-                         or RADIANCE_QWEN4_URL or PYROCLAST_NANO_URL or STRATA_NANO_URL),
+                         or RADIANCE_QWEN4_URL or PYROCLAST_QWEN4_URL
+                         or PYROCLAST_NANO_URL or STRATA_NANO_URL),
         "stream":  bool(STREAM_SPOOL_DIR),
         "security": _security_report_dir() is not None,
         "health": _health_report_dir() is not None,
