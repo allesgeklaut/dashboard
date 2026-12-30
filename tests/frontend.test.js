@@ -118,17 +118,17 @@ test('Nano LLM label keeps its container identity and exposes model metadata', a
   const d = dashboard();
   d.run('_features.llama = true');
   d.context.fetch = async () => response({
-    server: 'strata-nano',
+    server: 'pyroclast-nano',
     litellm_model: 'mistral-5-nano-ultra',
     phase: 'processing', gen_tps_avg: 20, tokens_predicted: 500,
     prompt_tps_avg: 20, requests_processing: 1, cache_hit: 0.45,
   });
   await d.run('fetchLlama()');
   const label = d.element('llama-label');
-  assert.equal(label.textContent, 'llm · strata-nano');
+  assert.equal(label.textContent, 'llm · pyroclast-nano');
   assert.equal(label.title, 'LiteLLM: mistral-5-nano-ultra');
   assert.equal(label.getAttribute('aria-label'),
-    'llm · strata-nano · LiteLLM: mistral-5-nano-ultra');
+    'llm · pyroclast-nano · LiteLLM: mistral-5-nano-ultra');
   assert.equal(d.element('llama-state').textContent, 'PROCESSING');
   assert.equal(d.element('llama-gen').textContent, '20.0');
   assert.equal(d.element('llama-tokens').textContent, '500');

@@ -474,14 +474,16 @@ Do not broaden the loopback binding to work around remote access.
 
 ---
 
-### Radiance and Strata on the LLM card (optional)
+### Radiance, Pyroclast and Strata on the LLM card (optional)
 
-Radiance publishes no LAN port and has no key. `radiance-metrics/` is a
-separate relay that forwards only metrics, so the dashboard can start without
-Radiance and stays off its network. The relay requires Docker Compose 2.24+
+Radiance and Pyroclast publish no LAN port and have no key. `radiance-metrics/`
+is a separate relay that forwards only their counters, so the dashboard can start
+without them and stays off their networks. The relay requires Docker Compose 2.24+
 for optional `env_file` support.
 
-For Strata (Mistral 5 Nano), the relay loads `API_KEY` from
+Mistral 5 Nano runs on Pyroclast; set `PYROCLAST_NANO_URL=` to skip it.
+
+For Strata, which can still be started by hand, the relay loads `API_KEY` from
 `/opt/secrets/strata.env`. The dashboard service does not load this file.
 Without the file or key, `/nano/metrics` returns 404 and Glimmer and Qwen4
 remain available. To skip the probe, set `STRATA_NANO_URL=` in the dashboard
@@ -490,7 +492,8 @@ environment. Keep the `/metrics?format=prometheus` suffix and use a trusted
 network: the default `http://192.168.0.46:8093` connection sends the key in
 plain text.
 
-Start the relay once the dashboard and `../radiance` have created their networks:
+Start the relay once the dashboard, `../radiance` and `../pyroclast` have created
+their networks. The relay needs both model networks, also with a URL set empty:
 
 ```bash
 cd radiance-metrics

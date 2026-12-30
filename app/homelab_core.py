@@ -38,6 +38,7 @@ LLAMA_COMPANION_URL = os.getenv("LLAMA_COMPANION_URL")    # None if not set → 
 RADIANCE_GLIMMER_URL = os.getenv("RADIANCE_GLIMMER_URL")  # None if not set → feature disabled
 RADIANCE_QWEN4_URL = os.getenv("RADIANCE_QWEN4_URL")      # None if not set → feature disabled
 STRATA_NANO_URL = os.getenv("STRATA_NANO_URL")            # None if not set → feature disabled
+PYROCLAST_NANO_URL = os.getenv("PYROCLAST_NANO_URL")      # None if not set → feature disabled
 STREAM_SPOOL_DIR = os.getenv("STREAM_SPOOL_DIR")  # None if not set → feature disabled
 SECURITY_REPORT_DIR = os.getenv("SECURITY_REPORT_DIR")  # None if not set → feature disabled
 HEALTH_REPORT_DIR = os.getenv("HEALTH_REPORT_DIR")  # None if not set → feature disabled
@@ -1397,6 +1398,8 @@ _LLM_TRACKED_VLLM = (
 )
 # Radiance also counts prefilled tokens live, as each chunk is queued.
 _LLM_TRACKED_RADIANCE = _LLM_TRACKED_VLLM + ("radiance:prefill_tokens_total",)
+# Pyroclast: llama.cpp's names, plus the live counts from its /stats.
+_LLM_TRACKED_PYROCLAST = _LLM_TRACKED + ("pyroclast:written", "pyroclast:read", "pyroclast:read_ms")
 _LLM_LAST: dict[str, float] = {}
 _LLM_SCRAPE = {"t": 0.0}  # wall time of the previous scrape (vLLM has no /slots)
 _LLM_SLOT = {"id_task": None, "t": 0.0, "n_decoded": 0, "n_prompt": 0}
@@ -1494,7 +1497,6 @@ def _strata_stats(m: dict[str, float], name: str) -> dict:
     accepted = m.get("vllm:spec_decode_num_accepted_tokens_total", 0)
     stats = {
         "server":              name,
-        "litellm_model":       "mistral-5-nano-ultra",
         "running":             True,
         "phase":               phase,
         "gen_tps":             live_gen if live_gen > 0 else None,
@@ -1512,6 +1514,78 @@ def _strata_stats(m: dict[str, float], name: str) -> dict:
     if any(isinstance(v, float) and not math.isfinite(v) for v in stats.values()):
         raise ValueError("non-finite Strata reading")
     return stats
+
+def _pyroclast_live(stats: dict, m: dict[str, float]) -> dict:
+    """Add the live counts of Pyroclast's /stats to its /metrics; return /stats.
+
+    The llamacpp: counters only move when a request ends. /stats counts written
+    tokens as they come and read tokens after every portion of a prompt.
+    """
+    read, read_ms = stats["read"]
+    live = {"pyroclast:written": stats["tokens_total"], "pyroclast:read": read,
+            "pyroclast:read_ms": read_ms, "pyroclast:decoding": stats["decoding"],
+            "pyroclast:active": stats["active"]}
+    for value in live.values():
+        if not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
+            raise ValueError("invalid Pyroclast reading")
+    if "llamacpp:tokens_predicted_total" not in m:
+        raise ValueError("invalid Pyroclast metrics")
+    m.update(live)
+    # what is used later, outside the probe's error handling
+    last = stats.get("last") or {}
+    used = [*m.values(), last.get("draft_n", 0), last.get("draft_n_accepted", 0)]
+    if not all(isinstance(v, (int, float)) and math.isfinite(v) for v in used):
+        raise ValueError("invalid Pyroclast reading")
+    return stats
+
+def _pyroclast_stats(stats: dict, m: dict[str, float], prev: dict[str, float],
+                     name: str, dt: float) -> dict:
+    """Pyroclast's Nano on the llama card. Speeds are those of all slots together."""
+    written = m["pyroclast:written"]
+    new_written = written - prev.get("pyroclast:written", 0) if prev else 0
+    new_read = m["pyroclast:read"] - prev.get("pyroclast:read", 0) if prev else 0
+    new_read_ms = m["pyroclast:read_ms"] - prev.get("pyroclast:read_ms", 0) if prev else 0
+    decoding = m["pyroclast:decoding"] > 0
+
+    if decoding and prev.get("pyroclast:decoding", 0) > 0 and new_written > 0 and dt > 0.2:
+        gen_tps = new_written / dt
+    else:  # a request that began or ended inside the window: the server's own timing
+        gen_tps = _live_rate(prev, m, "llamacpp:tokens_predicted_total",
+                             "llamacpp:tokens_predicted_seconds_total")
+    if decoding or new_written > 0:
+        phase = "generation"
+    elif stats.get("prompt") is not None or new_read > 0:
+        phase = "prompt"
+    elif m["pyroclast:active"] > 0:
+        phase = "processing"
+    else:
+        phase = "idle"
+
+    done = m.get("llamacpp:tokens_predicted_total", 0)
+    done_s = m.get("llamacpp:tokens_predicted_seconds_total", 0)
+    read, read_ms = m["pyroclast:read"], m["pyroclast:read_ms"]
+    cached = m.get("llamacpp:prompt_tokens_cached_total", 0)
+    asked = cached + m.get("llamacpp:prompt_tokens_total", 0)
+    # drafting is only reported for the last finished request
+    last = stats.get("last") or {}
+    draft, accepted = last.get("draft_n", 0), last.get("draft_n_accepted", 0)
+    return {
+        "server":              name,
+        "litellm_model":       "mistral-5-nano-ultra",
+        "running":             True,
+        "phase":               phase,
+        "gen_tps":             gen_tps,
+        "gen_tps_avg":         done / done_s if done > 0 and done_s > 0 else None,
+        "prompt_tps":          new_read / new_read_ms * 1000 if new_read > 0 and new_read_ms > 0 else None,
+        "prompt_tps_avg":      read / read_ms * 1000 if read > 0 and read_ms > 0 else None,
+        "tokens_predicted":    int(written),
+        "prompt_tokens":       int(read),
+        "requests_processing": int(m.get("llamacpp:requests_processing", 0)),
+        "requests_deferred":   int(m.get("llamacpp:requests_deferred", 0)),
+        "draft_accept":        accepted / draft if draft > 0 else None,
+        "draft_tokens":        int(draft),
+        "cache_hit":           cached / asked if asked > 0 else None,
+    }
 
 def _llm_restarted(m: dict[str, float], tracked: tuple[str, ...] = _LLM_TRACKED) -> bool:
     """Detect a decrease from the previous scrape, even after an initial zero."""
@@ -1668,8 +1742,8 @@ def get_llama() -> dict:
     """Scrape /metrics (+ /slots where available) from whichever LLM is up.
 
     The Radiance containers are probed first and reuse the vLLM mapping after
-    their counters are renamed; then Strata's Nano. The relay serves both, so
-    no key is sent from here.
+    their counters are renamed; then Nano on Pyroclast, then on Strata. The
+    relay serves all of them, so no key is sent from here.
 
     llama-server, llama-bolt and llama-companion expose the same llama.cpp
     metrics and normally only one runs at a time (they share the GPU), so
@@ -1680,6 +1754,7 @@ def get_llama() -> dict:
     candidates = [(name, url.rstrip("/"), dialect) for name, url, dialect in (
         ("radiance-glimmer", RADIANCE_GLIMMER_URL, "radiance"),
         ("radiance-qwen4",   RADIANCE_QWEN4_URL,   "radiance"),
+        ("pyroclast-nano",   PYROCLAST_NANO_URL,   "pyroclast"),
         ("strata-nano",      STRATA_NANO_URL,      "strata"),
         ("llama-server",    LLAMA_SERVER_URL,    "llamacpp"),
         ("llama-bolt",      LLAMA_BOLT_URL,      "llamacpp"),
@@ -1699,6 +1774,10 @@ def get_llama() -> dict:
                 strata_stats = _strata_stats(m, name)
             elif dialect == "radiance":
                 m = _radiance_as_vllm(m)
+            elif dialect == "pyroclast":
+                live = requests.get(f"{base}/stats", timeout=3)
+                live.raise_for_status()
+                pyroclast = _pyroclast_live(live.json(), m)
             else:
                 slots = requests.get(f"{base}/slots", timeout=3).json()
                 if not isinstance(slots, list):
@@ -1712,7 +1791,8 @@ def get_llama() -> dict:
         return {"error": "llama servers unreachable"}
 
     tracked = {"llamacpp": _LLM_TRACKED, "radiance": _LLM_TRACKED_RADIANCE,
-               "strata": ()}[dialect]  # Strata needs no deltas
+               "strata": (),  # Strata needs no deltas
+               "pyroclast": _LLM_TRACKED_PYROCLAST}[dialect]
     if _LLM_ACTIVE["name"] != name:
         # A different instance answered than last time (they alternate) — its
         # counters belong to an independent process, so drop every derived
@@ -1724,6 +1804,8 @@ def get_llama() -> dict:
 
     prev = dict(_LLM_LAST)
     _LLM_LAST.update({k: m[k] for k in tracked if k in m})
+    if dialect == "pyroclast":  # a gauge: remembered, but its fall is no restart
+        _LLM_LAST["pyroclast:decoding"] = m["pyroclast:decoding"]
 
     # If the server restarted, its counters reset to 0 — drop the old
     # process's cached averages and slot deltas so we don't surface stale data.
@@ -1739,6 +1821,9 @@ def get_llama() -> dict:
 
     if strata_stats is not None:
         return strata_stats
+
+    if dialect == "pyroclast":
+        return _pyroclast_stats(pyroclast, m, prev, name, scrape_dt)
 
     if dialect == "radiance":
         stats = _vllm_stats(m, prev, name, scrape_dt)
@@ -2027,7 +2112,7 @@ def get_features() -> dict:
         "ollama":  bool(OLLAMA_URL),
         "llama":   bool(LLAMA_SERVER_URL or LLAMA_BOLT_URL or LLAMA_COMPANION_URL
                          or RADIANCE_GLIMMER_URL
-                         or RADIANCE_QWEN4_URL or STRATA_NANO_URL),
+                         or RADIANCE_QWEN4_URL or PYROCLAST_NANO_URL or STRATA_NANO_URL),
         "stream":  bool(STREAM_SPOOL_DIR),
         "security": _security_report_dir() is not None,
         "health": _health_report_dir() is not None,

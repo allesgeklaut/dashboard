@@ -202,8 +202,8 @@ class PersistenceAndLlamaTests(unittest.TestCase):
                 ("strata:live_prefill_tok_s_mean", prefill),
             )))
 
-        names = ("RADIANCE_GLIMMER_URL", "RADIANCE_QWEN4_URL", "LLAMA_SERVER_URL",
-                 "LLAMA_BOLT_URL", "LLAMA_COMPANION_URL")
+        names = ("RADIANCE_GLIMMER_URL", "RADIANCE_QWEN4_URL", "PYROCLAST_NANO_URL",
+                 "LLAMA_SERVER_URL", "LLAMA_BOLT_URL", "LLAMA_COMPANION_URL")
         with patch.multiple(core, STRATA_NANO_URL="http://relay.invalid/nano",
                             **{name: "" for name in names}), \
                 patch.object(core, "_LLM_ACTIVE", {"name": None}), \
@@ -215,7 +215,7 @@ class PersistenceAndLlamaTests(unittest.TestCase):
         self.assertEqual(get.call_args.args[0], "http://relay.invalid/nano/metrics")
         self.assertNotIn("headers", get.call_args.kwargs)
         self.assertEqual(reading["server"], "strata-nano")
-        self.assertEqual(reading["litellm_model"], "mistral-5-nano-ultra")
+        self.assertNotIn("litellm_model", reading)  # the route is Pyroclast's now
         self.assertEqual((reading["phase"], reading["prompt_tps"]), ("prompt", 1100))
         self.assertEqual((writing["phase"], writing["gen_tps"]), ("generation", 45))
         self.assertIsNone(writing["prompt_tps"])          # old gauge value
@@ -237,7 +237,8 @@ class PersistenceAndLlamaTests(unittest.TestCase):
             bolt = Mock(text="llamacpp:tokens_predicted_total 42\n")
             with self.subTest(body=body), patch.multiple(
                     core, STRATA_NANO_URL="http://relay.invalid/nano", LLAMA_BOLT_URL="http://bolt.invalid",
-                    RADIANCE_GLIMMER_URL="", RADIANCE_QWEN4_URL="", LLAMA_SERVER_URL="", LLAMA_COMPANION_URL="",
+                    RADIANCE_GLIMMER_URL="", RADIANCE_QWEN4_URL="", PYROCLAST_NANO_URL="",
+                    LLAMA_SERVER_URL="", LLAMA_COMPANION_URL="",
                     _LLM_ACTIVE={"name": None}, _LLM_LAST={}, _LLM_AVG={}, _LLM_COUNTERS={},
                     _LLM_SCRAPE={"t": 0.0}, _LLM_SLOT={}), \
                     patch.object(core.requests, "get", side_effect=[Mock(text=body), bolt, Mock(json=lambda: [])]):
@@ -245,9 +246,69 @@ class PersistenceAndLlamaTests(unittest.TestCase):
                 self.assertEqual((result["server"], result["tokens_predicted"]), ("llama-bolt", 42))
                 self.assertEqual(core._LLM_ACTIVE["name"], "llama-bolt")
 
+    @staticmethod
+    def _pyroclast(written=0, read=0, read_ms=0, decoding=0, active=0, prompt=None,
+                   done=0, done_s=0, cached=0, done_read=0, last=None):
+        metrics = Mock(text="".join(f"llamacpp:{name} {value}\n" for name, value in (
+            ("prompt_tokens_total", done_read), ("prompt_tokens_cached_total", cached),
+            ("tokens_predicted_total", done), ("tokens_predicted_seconds_total", done_s),
+            ("requests_processing", active), ("requests_deferred", 0))))
+        body = {"active": active, "decoding": decoding, "prompt": prompt,
+                "tokens_total": written, "read": [read, read_ms], "last": last}
+        return metrics, Mock(json=lambda: body)
+
+    def test_pyroclast_takes_live_speeds_from_stats(self):
+        names = ("RADIANCE_GLIMMER_URL", "RADIANCE_QWEN4_URL", "STRATA_NANO_URL",
+                 "LLAMA_SERVER_URL", "LLAMA_BOLT_URL", "LLAMA_COMPANION_URL")
+        last = {"draft_n": 40, "draft_n_accepted": 20}
+        answers = [
+            *self._pyroclast(active=1, prompt=[0, 9000, 0, 0]),
+            *self._pyroclast(active=1, read=4000, read_ms=2000, prompt=[4000, 9000, 0, 0]),
+            *self._pyroclast(active=1, decoding=1, read=9000, read_ms=4000, written=100),
+            *self._pyroclast(active=1, decoding=1, read=9000, read_ms=4000, written=260),
+            *self._pyroclast(read=9000, read_ms=4000, written=300, done=300, done_s=4,
+                             done_read=9000, cached=1000, last=last),
+        ]
+        with patch.multiple(core, PYROCLAST_NANO_URL="http://relay.invalid/pyroclast",
+                            **{name: "" for name in names},
+                            _LLM_ACTIVE={"name": None}, _LLM_LAST={}, _LLM_AVG={}, _LLM_COUNTERS={},
+                            _LLM_SCRAPE={"t": 0.0}), \
+                patch.object(core.time, "monotonic", side_effect=[10.0, 12.0, 14.0, 16.0, 18.0]), \
+                patch.object(core.requests, "get", side_effect=answers) as get:
+            first, reading, starting, writing, idle = [core.get_llama() for _ in range(5)]
+        self.assertEqual([c.args[0] for c in get.call_args_list[:2]],
+                         ["http://relay.invalid/pyroclast/metrics", "http://relay.invalid/pyroclast/stats"])
+        self.assertEqual((first["server"], first["litellm_model"]), ("pyroclast-nano", "mistral-5-nano-ultra"))
+        self.assertEqual((first["phase"], first["gen_tps"], first["prompt_tps"]), ("prompt", None, None))
+        self.assertEqual((reading["phase"], reading["prompt_tps"]), ("prompt", 2000.0))
+        self.assertEqual(starting["phase"], "generation")
+        self.assertIsNone(starting["gen_tps"])  # began inside the window, nothing finished
+        self.assertEqual((writing["gen_tps"], writing["tokens_predicted"]), (80.0, 260))
+        self.assertEqual((idle["gen_tps"], idle["gen_tps_avg"]), (75.0, 75.0))
+        self.assertEqual((idle["draft_accept"], idle["cache_hit"]), (0.5, 0.1))
+
+    def test_bad_pyroclast_stats_fall_through_to_bolt(self):
+        good_metrics, _ = self._pyroclast()
+        fine = {"read": [0, 0], "tokens_total": 0, "decoding": 0, "active": 0}
+        endless = Mock(text=good_metrics.text.replace("requests_processing 0", "requests_processing +Inf"))
+        for metrics, stats in (
+                (good_metrics, {}), (good_metrics, {**fine, "tokens_total": None}),
+                (good_metrics, {**fine, "read": [float("nan"), 0]}), (good_metrics, {**fine, "last": "none"}),
+                (good_metrics, {**fine, "last": {"draft_n": "1"}}), (endless, fine)):
+            bolt = Mock(text="llamacpp:tokens_predicted_total 42\n")
+            with self.subTest(metrics=metrics.text, stats=stats), patch.multiple(
+                    core, PYROCLAST_NANO_URL="http://relay.invalid/pyroclast",
+                    LLAMA_BOLT_URL="http://bolt.invalid", RADIANCE_GLIMMER_URL="", RADIANCE_QWEN4_URL="",
+                    STRATA_NANO_URL="", LLAMA_SERVER_URL="", LLAMA_COMPANION_URL="",
+                    _LLM_ACTIVE={"name": None}, _LLM_LAST={}, _LLM_AVG={}, _LLM_COUNTERS={},
+                    _LLM_SCRAPE={"t": 0.0}, _LLM_SLOT={}), \
+                    patch.object(core.requests, "get", side_effect=[
+                        metrics, Mock(json=lambda: stats), bolt, Mock(json=lambda: [])]):
+                self.assertEqual(core.get_llama()["server"], "llama-bolt")
+
     def test_llama_feature_is_enabled_by_each_radiance_url_alone(self):
         names = ("LLAMA_SERVER_URL", "LLAMA_BOLT_URL", "LLAMA_COMPANION_URL",
-                 "RADIANCE_GLIMMER_URL", "RADIANCE_QWEN4_URL", "STRATA_NANO_URL")
+                 "RADIANCE_GLIMMER_URL", "RADIANCE_QWEN4_URL", "PYROCLAST_NANO_URL", "STRATA_NANO_URL")
         for setting in names[3:]:
             with self.subTest(setting=setting), patch.multiple(
                     core, **{name: "http://llm.invalid" if name == setting else "" for name in names}):

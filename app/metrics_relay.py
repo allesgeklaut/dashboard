@@ -1,9 +1,12 @@
-"""Forward GET /<server>/metrics to one LLM server, and nothing else.
+"""Forward GET /<server>/metrics (Pyroclast: /stats too) to one LLM server.
 
 Radiance has no key and the dashboard's actions have no login, so the two must
 not share a network. This process is the only part of the dashboard stack on
 radiance_llm: it takes no address, header or body from the caller, and follows
 no redirect, so neither side can use it to reach the other.
+
+Pyroclast has no key either and is treated like Radiance. Its /stats holds the
+live counts: numbers only, no text of any request.
 
 Strata's Nano (on the LAN) is read the same way. Its /metrics needs the service
 key, which is added here so the dashboard does not need it in its configuration.
@@ -16,6 +19,8 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_ope
 UPSTREAMS = {
     "/glimmer/metrics": "http://radiance-glimmer:8000/metrics",
     "/qwen4/metrics": "http://radiance-qwen4:8000/metrics",
+    "/pyroclast/metrics": "http://pyroclast-nano:8083/metrics",
+    "/pyroclast/stats": "http://pyroclast-nano:8083/stats",
     "/nano/metrics": os.environ.get("STRATA_METRICS_URL", ""),
 }
 KEYED_PATH = "/nano/metrics"  # the only upstream that gets API_KEY

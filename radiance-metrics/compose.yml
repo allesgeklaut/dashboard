@@ -1,7 +1,8 @@
-# The dashboard's view of Radiance and Strata: passes their /metrics through,
-# and nothing else. A project of its own, so the dashboard starts without Radiance. This is
-# the only container on both networks, which keeps Radiance away from the
-# dashboard's actions. Start it once both networks exist (SETUP.md):
+# The dashboard's view of Radiance, Pyroclast and Strata: passes their counters
+# through, and nothing else. A project of its own, so the dashboard starts without
+# them. This is the only container that shares a network with both, which keeps
+# the model servers away from the dashboard's actions. Start it once the networks
+# exist (SETUP.md):
 #   docker compose up -d --build     (in this folder)
 name: homelab-radiance-metrics
 
@@ -14,7 +15,7 @@ services:
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
-    mem_limit: 128m       # a container on radiance_llm can open connections at will
+    mem_limit: 128m       # a container on the model networks can open connections at will
     pids_limit: 64
     # Without a Strata key, only Glimmer and Qwen4 metrics are available.
     env_file:
@@ -22,7 +23,7 @@ services:
         required: false
     environment:
       - STRATA_METRICS_URL=${STRATA_METRICS_URL-http://192.168.0.46:8093/metrics?format=prometheus}
-    networks: [dashboard, radiance_llm]
+    networks: [dashboard, radiance_llm, pyroclast_llm]
 
 networks:
   dashboard:
@@ -31,3 +32,6 @@ networks:
   radiance_llm:
     external: true
     name: radiance_llm        # created by ../../radiance/compose.yml
+  pyroclast_llm:
+    external: true
+    name: pyroclast_llm       # created by ../../pyroclast/compose.yml

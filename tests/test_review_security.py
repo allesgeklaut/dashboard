@@ -208,13 +208,14 @@ class HostBoundaryTests(unittest.TestCase):
     def test_only_the_metrics_relay_shares_a_network_with_radiance(self):
         # the dashboard must neither join Radiance nor need it to start
         main = yaml.safe_load((ROOT / "docker-compose.yml").read_text())
-        self.assertNotIn("radiance_llm", main["networks"])
-        for service in main["services"].values():
-            self.assertNotIn("radiance_llm", service.get("networks", []))
+        for network in ("radiance_llm", "pyroclast_llm"):
+            self.assertNotIn(network, main["networks"])
+            for service in main["services"].values():
+                self.assertNotIn(network, service.get("networks", []))
         compose = yaml.safe_load((ROOT / "radiance-metrics" / "compose.yml").read_text())
         self.assertEqual(list(compose["services"]), ["radiance-metrics"])
         relay = compose["services"]["radiance-metrics"]
-        self.assertEqual(sorted(relay["networks"]), ["dashboard", "radiance_llm"])
+        self.assertEqual(sorted(relay["networks"]), ["dashboard", "pyroclast_llm", "radiance_llm"])
         self.assertIn("mem_limit", relay)
         self.assertIn("pids_limit", relay)
         for key in ("ports", "volumes", "pid"):
