@@ -1646,8 +1646,8 @@ function aiServicesReport(overrides = {}) {
       },
       livebench: {
         last_checked: checked, last_success: success, source_updated: '2026-11-06',
-        stale: false, error: null, version: '20261106',
-        url: 'https://livebench.ai/data/20261106/table.csv', disabled: true,
+        stale: false, error: null, version: '20261216',
+        url: 'https://livebench.ai/data/20261216/table.csv', disabled: true,
         warning: 'LiveBench2.0 reuse terms unverified; opt-in after review',
       },
     },
@@ -1853,6 +1853,33 @@ test('last-good scores disclose stale sources on hover without extra UI', async 
     d.run('_aiData.sources.harbor.stale=false; _aiData.sources.harbor.error=null; aiRenderTable();');
     assert.doesNotMatch(d.element('ai-tbody').innerHTML, /cached score — source stale/);
   }
+});
+
+test('a source note names failed refreshes and an old LiveBench release', async () => {
+  const report = aiServicesReport();
+  const d = await loadAI(report);
+  assert.equal(d.element('ai-source-note').style.display, 'none');
+  d.run("_aiData.sources.harbor.error='HTTP 503'; aiRenderTable();");
+  assert.equal(d.element('ai-source-note').textContent, 'last refresh failed (HTTP 503) — data from 2026-09-25');
+  assert.equal(d.element('ai-source-note').style.display, 'block');
+  d.run("_aiData.sources.livebench.disabled=false; _aiData.sources.livebench.source_updated='2020-01-01'; aiSetMetric('livebench_coding');");
+  assert.match(d.element('ai-source-note').textContent, /LiveBench release 2020-01-01 is \d+ days old/);
+  d.run("_aiData.sources.livebench.source_updated=new Date().toISOString().slice(0, 10); aiRenderTable();");
+  assert.equal(d.element('ai-source-note').style.display, 'none');
+});
+
+test('scores of declared local models are labelled, missing ones say so', async () => {
+  const report = aiServicesReport();
+  report.models[0].original_model = true;
+  report.models[1].missing.tb4 = 'no published score';
+  const html = (await loadAI(report)).element('ai-tbody').innerHTML;
+  assert.match(html, />72\.4%<small class="ai-muted">original model<\/small>/);
+  assert.match(html, />no published score<\/td>/);
+  assert.equal(html.match(/original model/g).length, 1);
+  report.models[0].results.tb4[0].metadata = { status: 'fixed' };
+  report.models[0].results.tb4[0].evaluator = 'Some <Lab>';
+  const fixed = (await loadAI(report)).element('ai-tbody').innerHTML;
+  assert.match(fixed, /<small class="ai-muted">fixed value: Some &lt;Lab&gt;<\/small>/);
 });
 
 test('switching benchmarks swaps the score column, formats and stored selection', async () => {

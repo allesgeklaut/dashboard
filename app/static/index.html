@@ -1074,6 +1074,7 @@ a.btn-stream { display:inline-flex; align-items:center; text-decoration:none; }
       <button class="btn-stream" id="btn-ai-refresh" onclick="aiRefreshBenchmarks()" aria-label="Refresh benchmark scores">⟳ REFRESH SCORES</button>
       <span class="ai-status" id="ai-status" role="status" aria-live="polite">loading…</span>
     </div>
+    <div class="ai-status busy" id="ai-source-note" style="display:none"></div>
     <div class="stor-error" id="ai-error" style="display:none"></div>
 
     <div id="ai-empty" class="empty">loading ai services…</div>
@@ -3820,7 +3821,7 @@ function renderOpenCodeGo(d, stale) {
 // One dropdown picks the benchmark; the table shows that single score column.
 
 const AI_METRIC_ORDER = [
-  'tb4', 'eci',
+  'tb4', 'tb4_vals', 'eci',
   'livebench_coding', 'livebench_long_agentic', 'livebench_reasoning',
   'livebench_browser', 'livebench_data_analysis', 'livebench_research',
   'livebench_design',
@@ -3828,6 +3829,7 @@ const AI_METRIC_ORDER = [
 ];
 const AI_METRIC_FALLBACK = {
   tb4: { key: 'tb4', label: 'TB4', name: 'Terminal-Bench 4.1', unit: 'pct', source: 'harbor' },
+  tb4_vals: { key: 'tb4_vals', label: 'TB4-VALS', name: 'Terminal-Bench 4.1 (Vals)', unit: 'pct', source: 'vals' },
   livebench_coding: { key: 'livebench_coding', label: 'LBC', name: 'LiveBench Coding', unit: 'pct', source: 'livebench' },
   eci: { key: 'eci', label: 'ECI', name: 'Epoch ECI', unit: 'index', source: 'epoch' },
   livebench_long_agentic: { key: 'livebench_long_agentic', label: 'LB-LA', name: 'LiveBench Long Agentic', unit: 'pct', source: 'livebench' },
@@ -3842,7 +3844,7 @@ const AI_METRIC_FALLBACK = {
   benchalign_knowledge: { key: 'benchalign_knowledge', label: 'BAL-KNOW', name: 'BenchAlign Knowledge', unit: 'index', source: 'benchlm' },
 };
 const AI_METRIC_SOURCE_FALLBACK = {
-  tb4: 'harbor', livebench_coding: 'livebench', eci: 'epoch',
+  tb4: 'harbor', tb4_vals: 'vals', livebench_coding: 'livebench', eci: 'epoch',
   livebench_long_agentic: 'livebench', livebench_reasoning: 'livebench',
   livebench_browser: 'livebench', livebench_data_analysis: 'livebench',
   livebench_research: 'livebench', livebench_design: 'livebench',
@@ -4112,21 +4114,50 @@ function aiScoreDetail(model, key) {
   if (modelName) parts.push(`benchmark model ${modelName}`);
   return parts.join(' · ');
 }
+// LiveBench has no feed that announces releases, so an old pin is a reminder.
+const AI_LIVEBENCH_PIN_DAYS = 45;
+function aiSourceNote(key) {
+  const source = aiSourceData(key);
+  if (!source || !Object.keys(source).length) return '';
+  const updated = aiText(source.source_updated);
+  if (source.error) {
+    return `last refresh failed (${aiMessage(source.error)})${updated ? ` — data from ${updated}` : ''}`;
+  }
+  if (source.last_success == null) return 'no data yet — refresh scores';
+  if (aiResolvedSourceKey(key) === 'livebench' && updated) {
+    const days = Math.floor((Date.now() - Date.parse(updated)) / 86400000);
+    if (days > AI_LIVEBENCH_PIN_DAYS) {
+      return `LiveBench release ${updated} is ${days} days old — check livebench.ai for a newer one`;
+    }
+  }
+  return '';
+}
+function aiRenderSourceNote() {
+  const note = document.getElementById('ai-source-note');
+  note.textContent = _aiData && _aiMetric ? aiSourceNote(_aiMetric) : '';
+  note.style.display = note.textContent ? 'block' : 'none';
+}
 function aiScoreCell(model) {
   const state = aiBenchState(model, _aiMetric);
   if (typeof state.value === 'number') {
+    const result = (aiObject(model.results)[_aiMetric] || []).find(item => item && item.selected === true);
+    const fixed = !!result && aiObject(result.metadata).status === 'fixed';
     const parts = [aiScoreDetail(model, _aiMetric)].filter(Boolean);
     const source = aiScoreSourceData(model, _aiMetric);
-    if (source && (source.stale === true || source.error)) {
+    if (source && !fixed && (source.stale === true || source.error)) {
       parts.push('cached score — source stale');
     }
     const detail = parts.join(' · ');
-    return `<td class="ocg-num ai-num ai-score"${detail ? ` title="${escAttr(detail)}"` : ''}>${escHtml(aiFormatValue(state.value, aiMetricMeta(_aiMetric)))}</td>`;
+    const labels = [model.original_model === true ? 'original model' : '',
+      fixed ? `fixed value: ${aiText(result.evaluator)}` : ''].filter(Boolean);
+    const original = labels.map(label => `<small class="ai-muted">${escHtml(label)}</small>`).join('');
+    return `<td class="ocg-num ai-num ai-score"${detail ? ` title="${escAttr(detail)}"` : ''}>${escHtml(aiFormatValue(state.value, aiMetricMeta(_aiMetric)))}${original}</td>`;
   }
   const reason = state.missing ? aiMessage(state.missing)
     : state.ambiguous ? 'no single summary — undated or ambiguous configurations'
     : 'no result reported for this benchmark';
-  return `<td class="ocg-num ai-num ai-muted" title="${escAttr(reason)}">—</td>`;
+  const text = state.missing === 'no published score' ? 'no published score' : '—';
+  return `<td class="ocg-num ai-num ai-muted" title="${escAttr(reason)}">${text}</td>`;
 }
 function aiModelRow(model) {
   const upstream = aiText(model.upstream_model);
@@ -4150,6 +4181,7 @@ function aiMetricHeader(key) {
       title="${escAttr(full)}" onclick="aiSort(this.dataset.aiKey)">${escHtml(title)}</th>`;
 }
 function aiRenderTable() {
+  aiRenderSourceNote();
   const thead = document.getElementById('ai-thead');
   const tbody = document.getElementById('ai-tbody');
   if (!_aiData) { thead.innerHTML = ''; tbody.innerHTML = ''; return; }

@@ -1,14 +1,16 @@
 """Benchmark source adapters, snapshots, and AI Services payload assembly.
 
-Four fixed sources replace the removed Artificial Analysis scraping:
+Five fixed sources replace the removed Artificial Analysis scraping:
 
 * Harbor (Terminal-Bench 4.1), a documented public JSON leaderboard read.
 * Epoch AI's ECI CSV (abstract composite index; CC BY 4.0 attribution).
-* LiveBench, pinned to the explicitly released ``20261106`` table.
+* LiveBench, pinned to the explicitly released ``20261216`` table.
+* Vals AI's Terminal-Bench 4.1 board as captured by BenchLM (same API, key
+  and switch as BenchLM).  One agent, mini-swe-agent, runs every model, so it
+  is a column of its own and never fills gaps in Harbor's.
 * BenchLM (BenchLM.ai Data API; optional, credentialed, disabled by default;
   see ``BENCHLM_WARNING``).  It contributes the BenchAlign composite
-  indexes; Terminal-Bench is Harbor-only so one verifier version defines
-  the whole column.
+  indexes.
 
 Security posture: only the module's fixed HTTPS URLs are ever requested, TLS
 verification is on, redirects are rejected, sessions ignore proxy/netrc
@@ -69,7 +71,7 @@ from dataclasses import dataclass
 from datetime import date as _date
 from email.utils import parsedate_to_datetime
 from typing import cast
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 import httpx
 
@@ -90,7 +92,7 @@ HARBOR_DOC_URL = "https://docs.harborframework.com/harbor-hub/leaderboards"
 EPOCH_CSV_URL = "https://epoch.ai/data/eci_scores.csv"
 EPOCH_PROVENANCE_URL = "https://epoch.ai/eci"
 
-LIVEBENCH_VERSION = "20261106"
+LIVEBENCH_VERSION = "20261216"
 LIVEBENCH_CSV_URL = f"https://livebench.ai/data/{LIVEBENCH_VERSION}/table.csv"
 LIVEBENCH_CATEGORIES_URL = f"https://livebench.ai/data/{LIVEBENCH_VERSION}/categories.json"
 
@@ -104,13 +106,14 @@ BENCHLM_SURFACES = (
     ("benchalign_agentic", "agentic"),
     ("benchalign_knowledge", "knowledge"),
 )
-BENCHLM_MAX_PAGES = 3
-# Terminal-Bench 4.1 has no BenchLM boards yet, and mixing 4.0 fallback rows
-# into a 4.1 column would compare different verifier versions, so tb4 is
-# Harbor-only.  BenchLM serves the four BenchAlign composites above.
-# Hard read cap per refresh: at most 3 pages per surface (12 GETs across the
+BENCHLM_MAX_PAGES = 4
+VALS_TB_BOARD = "benchlm-capture:vals_bench_terminal_bench_4_1:entries"
+VALS_TB_RESULTS_URL = "https://data.benchlm.ai/v1/benchmarks/results/current"
+# The free plan lowers the page size to 25 rows and serves only the first 100
+# rows of a surface, so four pages read everything it offers.
+# Hard read cap per refresh: at most 4 pages per surface (16 GETs across the
 # 4 surfaces); each may be retried up to HTTP_ATTEMPTS (3) times by the
-# shared client, so the wire worst case is 36.  Reaching the cap only stops
+# shared client, so the wire worst case is 48.  Reaching the cap only stops
 # pagination, it never raises.
 BENCHLM_MAX_REQUESTS = len(BENCHLM_SURFACES) * BENCHLM_MAX_PAGES
 # BenchLM stamps every capture with its own methodology version instead of
@@ -161,6 +164,7 @@ MISSING_NOT_EVALUATED = "not evaluated"
 MISSING_UNMATCHED = "unmatched identity"
 MISSING_UNSUPPORTED = "unsupported modality"
 MISSING_UNAVAILABLE = "source unavailable"
+MISSING_NOT_PUBLISHED = "no published score"
 
 # The result's date is never renamed into an evaluation date.  Known values are
 # deliberately narrow and are persisted/revalidated with the entry.
@@ -191,6 +195,7 @@ class MetricSpec:
 
 METRICS: tuple[MetricSpec, ...] = (
     MetricSpec("tb4", "TB4", "Terminal-Bench 4.1", "pct", "harbor"),
+    MetricSpec("tb4_vals", "TB4-VALS", "Terminal-Bench 4.1 (Vals)", "pct", "vals"),
     MetricSpec("livebench_coding", "LB-CODE", "LiveBench Coding", "pct", "livebench"),
     MetricSpec("eci", "ECI", "Epoch Capabilities Index", "index", "epoch"),
     MetricSpec("livebench_long_agentic", "LB-AGENT", "LiveBench Long Agentic", "pct", "livebench"),
@@ -238,7 +243,7 @@ EPOCH_WARNING = (
     "AI and the ECI authors."
 )
 LIVEBENCH_WARNING = (
-    "Pinned LiveBench release 20261106. Coding scores can saturate near 100; "
+    "Pinned LiveBench release 20261216. Coding scores can saturate near 100; "
     "research and design involve rubric or visual grading."
 )
 LIVEBENCH_DISABLED_WARNING = (
@@ -255,7 +260,13 @@ BENCHLM_DISABLED_WARNING = (
     "variable to enable the source. "
     "Cached scores are hidden while disabled."
 )
+VALS_WARNING = (
+    "Vals AI runs every model with mini-swe-agent and averages three runs. "
+    "Captured by BenchLM.ai; result terms are unestablished, private use only. "
+    "Dates are the capture date (source_snapshot), never evaluation dates."
+)
 SOURCE_DISABLED_WARNINGS = {
+    "vals": BENCHLM_DISABLED_WARNING,
     "livebench": LIVEBENCH_DISABLED_WARNING,
     "benchlm": BENCHLM_DISABLED_WARNING,
 }
@@ -265,6 +276,8 @@ SOURCES: dict[str, SourceSpec] = {
     "epoch": SourceSpec("epoch", "eci_scores", EPOCH_PROVENANCE_URL, EPOCH_WARNING),
     "livebench": SourceSpec("livebench", LIVEBENCH_VERSION, LIVEBENCH_CSV_URL, LIVEBENCH_WARNING),
     "benchlm": SourceSpec("benchlm", "v1", "https://data.benchlm.ai/", BENCHLM_WARNING),
+    "vals": SourceSpec("vals", "4.1", "https://www.vals.ai/benchmarks/terminal-bench-4-1",
+                       VALS_WARNING),
 }
 SOURCE_NAMES = tuple(SOURCES)
 
@@ -1336,6 +1349,31 @@ def _benchlm_ci(item: dict) -> dict | None:
     return {"low": low, "high": high, "half_width": round((high - low) / 2, 4)}
 
 
+def _benchlm_next_offset(pagination, *, offset: int, rows: int) -> int | None:
+    """Validate one page's pagination block and return its nextOffset."""
+    if not isinstance(pagination, dict):
+        raise SourceError(_SOURCE_ERROR_PAGINATION)
+    if _integer(pagination.get("offset"), minimum=0, maximum=10**7) != offset:
+        raise SourceError(_SOURCE_ERROR_PAGINATION)
+    # The plan may lower the requested page size (limitApplied), never raise it.
+    page_size = _integer(pagination.get("limit"), minimum=1, maximum=1000)
+    if page_size > BENCHLM_PAGE_SIZE or rows > page_size:
+        raise SourceError(_SOURCE_ERROR_PAGINATION)
+    # nextOffset is embedded into the next request's offset, which is itself
+    # bounded to 0..10**7 — apply the same bound here so one huge value
+    # cannot fail the whole source on the next page.  _integer also rejects
+    # bools; every nextOffset violation stays a pagination error.
+    next_offset = pagination.get("nextOffset")
+    if next_offset is not None:
+        try:
+            next_offset = _integer(next_offset, minimum=0, maximum=10**7)
+        except SourceError:
+            raise SourceError(_SOURCE_ERROR_PAGINATION) from None
+        if next_offset <= offset:
+            raise SourceError(_SOURCE_ERROR_PAGINATION)
+    return next_offset
+
+
 def _benchlm_rankings_page(payload, *, metric: str, offset: int,
                            seen: set) -> tuple[list[dict], str, str, int | None]:
     """Parse one rankings page.
@@ -1358,23 +1396,8 @@ def _benchlm_rankings_page(payload, *, metric: str, offset: int,
     # carry more rows than the advertised page size.
     if len(items) > BENCHLM_PAGE_SIZE:
         raise SourceError(_SOURCE_ERROR_SCHEMA)
-    pagination = payload.get("pagination")
-    if not isinstance(pagination, dict):
-        raise SourceError(_SOURCE_ERROR_PAGINATION)
-    if _integer(pagination.get("offset"), minimum=0, maximum=10**7) != offset:
-        raise SourceError(_SOURCE_ERROR_PAGINATION)
-    if _integer(pagination.get("limit"), minimum=1, maximum=1000) != BENCHLM_PAGE_SIZE:
-        raise SourceError(_SOURCE_ERROR_PAGINATION)
-    # nextOffset is embedded into the next request's offset, which is itself
-    # bounded to 0..10**7 — apply the same bound here so one huge value
-    # cannot fail the whole source on the next page.  _integer also rejects
-    # bools; every nextOffset violation stays a pagination error.
-    next_offset = pagination.get("nextOffset")
-    if next_offset is not None:
-        try:
-            next_offset = _integer(next_offset, minimum=0, maximum=10**7)
-        except SourceError:
-            raise SourceError(_SOURCE_ERROR_PAGINATION) from None
+    next_offset = _benchlm_next_offset(
+        payload.get("pagination"), offset=offset, rows=len(items))
     entries = []
     for item in items:
         if not isinstance(item, dict):
@@ -1403,9 +1426,9 @@ def _benchlm_rankings_page(payload, *, metric: str, offset: int,
 def fetch_benchlm(client: HttpClient, previous: dict | None, deadline: Deadline) -> dict:
     """Read every BenchAlign ranking surface.
 
-    Hard read cap: at most ``BENCHLM_MAX_PAGES`` pages per surface (12 GETs
+    Hard read cap: at most ``BENCHLM_MAX_PAGES`` pages per surface (16 GETs
     across the 4 surfaces); each may be retried up to ``HTTP_ATTEMPTS`` times
-    by the shared client, so the wire worst case is 36.  Pagination stops
+    by the shared client, so the wire worst case is 48.  Pagination stops
     when ``nextOffset`` is null, when a page is empty, or at the cap; hitting
     the cap never raises, it just stops reading.
     """
@@ -1458,7 +1481,60 @@ def fetch_benchlm(client: HttpClient, previous: dict | None, deadline: Deadline)
     }
 
 
+def fetch_vals(client: HttpClient, _previous: dict | None, deadline: Deadline) -> dict:
+    """Read Vals AI's Terminal-Bench 4.1 board through BenchLM, by offset.
+
+    Same page rules as the rankings: the plan may lower the page size, and at
+    most ``BENCHLM_MAX_PAGES`` pages are read.
+    """
+    entries: list[dict] = []
+    seen: set[str] = set()
+    captured: str | None = None
+    offset = pages = 0
+    while pages < BENCHLM_MAX_PAGES:
+        url = (f"{VALS_TB_RESULTS_URL}?boardId={quote(VALS_TB_BOARD, safe='')}"
+               f"&limit={BENCHLM_PAGE_SIZE}&offset={offset}")
+        response = client.request(
+            "GET", url, headers=_benchlm_request_headers(), deadline=deadline)
+        payload = _load_json(response.body)
+        pages += 1
+        if not isinstance(payload, dict):
+            raise SourceError(_SOURCE_ERROR_SCHEMA)
+        items = payload.get("items")
+        snapshots = payload.get("currentSnapshots")
+        if (not isinstance(items, list) or not isinstance(snapshots, list)
+                or len(snapshots) != 1 or not isinstance(snapshots[0], dict)):
+            raise SourceError(_SOURCE_ERROR_SCHEMA)
+        page_captured = _date_from_iso(snapshots[0].get("capturedAt"))
+        if page_captured is None or captured not in (None, page_captured):
+            raise SourceError(_SOURCE_ERROR_SCHEMA)
+        captured = page_captured
+        next_offset = _benchlm_next_offset(
+            payload.get("pagination"), offset=offset, rows=len(items))
+        for item in items:
+            if not isinstance(item, dict) or item.get("boardId") != VALS_TB_BOARD:
+                raise SourceError(_SOURCE_ERROR_SCHEMA)
+            source_id = _text(item.get("sourceModelId"), maximum=200, required=True)
+            # "openai/gpt-6.2-sol": the publisher is not part of the identity.
+            model = source_id.rsplit("/", 1)[-1]
+            if model in seen:
+                continue
+            seen.add(model)
+            entries.append(_make_entry(
+                "tb4_vals", model, _number(item.get("score"), low=0.0, high=100.0),
+                evaluator="Vals AI", version="4.1", agent="mini-swe-agent",
+                date=captured, date_kind=DATE_KIND_SOURCE_SNAPSHOT))
+        if not items or next_offset is None:
+            break
+        offset = next_offset
+    if not entries:
+        raise SourceError(_SOURCE_ERROR_EMPTY)
+    return {"entries": entries, "version": "4.1", "source_updated": captured,
+            "validators": {}, "meta": {"pages": pages, "rows": len(entries)}}
+
+
 FETCHERS = {
+    "vals": fetch_vals,
     "harbor": fetch_harbor,
     "epoch": fetch_epoch,
     "livebench": fetch_livebench,
@@ -2030,7 +2106,7 @@ def _source_enabled(name: str, *, livebench_enabled: bool | None = None,
         return True
     if name == "livebench":
         return LIVEBENCH_ENABLED if livebench_enabled is None else livebench_enabled
-    if name == "benchlm":
+    if name in ("benchlm", "vals"):  # one key, one API
         return BENCHLM_ENABLED if benchlm_enabled is None else benchlm_enabled
     return False
 
@@ -2230,7 +2306,11 @@ def _match_candidate_tokens(tokens: tuple[str, ...],
 
 
 def _resolve_identity(row: dict, source: str, index: dict) -> str | None:
-    """Resolve one inventory row to a published model key by the cascade.
+    """Resolve one inventory row to a published model key.
+
+    A route with ``benchmark_names`` states its identity per source: only that
+    name is looked up (exact or canonical form), and a source it leaves out has
+    no score.  Every other row goes through the rule cascade.
 
     Per candidate, in order: R1 exact then case-folded exact; for
     ``/``-free candidates additionally R2 canonical, R3 unique dated
@@ -2238,6 +2318,14 @@ def _resolve_identity(row: dict, source: str, index: dict) -> str | None:
     drop.  The first matching candidate wins; full-candidate rules always
     run before suffix-drop rules.
     """
+    names = row.get("benchmark_names")
+    if names is not None:
+        name = names.get(source)
+        if name is None:
+            return None
+        if name in index["models"]:
+            return name
+        return index["canon"].get(_canonical_key(_canonical_tokens(name)))
     for candidate in _identity_candidates(row):
         # R1 exact, then case-folded exact.
         if candidate in index["models"]:
@@ -2400,6 +2488,9 @@ def build_payload(inventory: list[dict], state: dict, *,
             "bench": {},
             "results": {},
             "missing": {},
+            # Scores of a route with declared names belong to the published
+            # model, not to the quantized build that is served here.
+            "original_model": row.get("benchmark_names") is not None,
         }
         blocked = unsupported or _is_modified_variant(row)
         resolved = {}
@@ -2424,7 +2515,9 @@ def build_payload(inventory: list[dict], state: dict, *,
             source = spec.source
             identity = resolved.get(source)
             if identity is None:
-                model["missing"][spec.key] = MISSING_UNMATCHED
+                model["missing"][spec.key] = (
+                    MISSING_NOT_PUBLISHED if model["original_model"]
+                    else MISSING_UNMATCHED)
                 continue
             # A resolved key with a valid date suffix is tried first; the
             # date-stripped base key only supplies metrics the dated key
@@ -2445,6 +2538,18 @@ def build_payload(inventory: list[dict], state: dict, *,
                 else:
                     model["missing"][spec.key] = MISSING_NOT_EVALUATED
             model["results"][spec.key] = results
+        if not blocked:
+            # Hand-entered scores only fill gaps; a source's own score wins.
+            for key, fixed in row.get("benchmark_scores", {}).items():
+                if key in model["bench"]:
+                    continue
+                item = _make_entry(key, row["name"], fixed["value"],
+                                   evaluator=fixed["by"], version="fixed",
+                                   metadata={"status": "fixed"})
+                model["results"][key] = [
+                    _result(item, METRIC_BY_KEY[key].source, selected=True)]
+                model["bench"][key] = item["value"]
+                model["missing"].pop(key, None)
         models.append(model)
 
     payload = {"models": models, "metrics": [spec.as_dict() for spec in metrics]}

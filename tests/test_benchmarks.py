@@ -214,7 +214,7 @@ def entry(metric, model, value, *, date=_UNSET, source=None, **kwargs):
     if date is not None and date_kind is None:
         if spec.source == "livebench":
             date_kind = benchmarks.DATE_KIND_BENCHMARK_RELEASE
-        elif resolved_source == "benchlm":
+        elif resolved_source in ("benchlm", "vals"):
             # BenchLM dates are board capture dates, never eval dates.
             date_kind = benchmarks.DATE_KIND_SOURCE_SNAPSHOT
         elif spec.source in ("harbor", "epoch"):
@@ -681,6 +681,22 @@ class BenchLMAdapterTests(unittest.TestCase):
         self.assertEqual(seen[("benchalign_overall", "model-a")]["value"], 90.0)
         self.assertEqual(result["meta"], {"pages": 8, "rows": 8})
 
+    def test_lowered_free_plan_page_size_is_followed(self):
+        # The free plan answers limit=100 with 25 rows and limitApplied.
+        responses = []
+        for surface_index in range(len(benchmarks.BENCHLM_SURFACES)):
+            for offset in (0, 25, 50, 75):
+                responses.append(benchlm_page(
+                    [benchlm_item(f"m-{offset + i}", 50.0) for i in range(25)],
+                    pagination={"offset": offset, "limit": 25, "total": 231,
+                                "nextOffset": offset + 25},
+                    limitApplied={"requested": 100, "applied": 25}))
+        with benchlm_env(BENCHLM_TEST_KEY):
+            client = StubClient(responses)
+            result = benchmarks.fetch_benchlm(client, None, deadline())
+        self.assertEqual(len(result["entries"]), 400)
+        self.assertNotIn("offset=100", " ".join(c["url"] for c in client.calls))
+
     def test_read_cap_is_derived_from_the_surface_count(self):
         # Regression guard: the cap must scale with BENCHLM_SURFACES so every
         # surface is always reachable (2 surfaces hardcoded here once starved
@@ -688,7 +704,7 @@ class BenchLMAdapterTests(unittest.TestCase):
         self.assertEqual(
             benchmarks.BENCHLM_MAX_REQUESTS,
             len(benchmarks.BENCHLM_SURFACES) * benchmarks.BENCHLM_MAX_PAGES)
-        self.assertEqual(benchmarks.BENCHLM_MAX_REQUESTS, 12)
+        self.assertEqual(benchmarks.BENCHLM_MAX_REQUESTS, 16)
 
     def test_each_surface_is_requested_once_in_order_and_yields_its_metric(self):
         with benchlm_env(BENCHLM_TEST_KEY):
@@ -703,7 +719,7 @@ class BenchLMAdapterTests(unittest.TestCase):
         for metric, _surface in benchmarks.BENCHLM_SURFACES:
             self.assertIn(metric, metric_keys)
 
-    def test_read_cap_yields_exactly_twelve_requests_and_never_raises(self):
+    def test_read_cap_yields_exactly_sixteen_requests_and_never_raises(self):
         responses = []
         for surface_index in range(len(benchmarks.BENCHLM_SURFACES)):
             for page_index in range(benchmarks.BENCHLM_MAX_PAGES):
@@ -717,13 +733,13 @@ class BenchLMAdapterTests(unittest.TestCase):
         with benchlm_env(BENCHLM_TEST_KEY):
             client = StubClient(responses)
             # An always-advancing nextOffset must not raise and must stop at
-            # the hard cap: 12 GETs, no more.
+            # the hard cap: 16 GETs, no more.
             result = benchmarks.fetch_benchlm(client, None, deadline())
         self.assertEqual(len(client.calls), benchmarks.BENCHLM_MAX_REQUESTS)
-        self.assertEqual(benchmarks.BENCHLM_MAX_REQUESTS, 12)
+        self.assertEqual(benchmarks.BENCHLM_MAX_REQUESTS, 16)
         self.assertTrue(all(call["method"] == "GET" for call in client.calls))
-        self.assertEqual(result["meta"], {"pages": 12, "rows": 12})
-        self.assertEqual(len(result["entries"]), 12)
+        self.assertEqual(result["meta"], {"pages": 16, "rows": 16})
+        self.assertEqual(len(result["entries"]), 16)
         self.assertNotIn("never-fetched",
                           {item["model"] for item in result["entries"]})
 
@@ -845,8 +861,13 @@ class BenchLMAdapterTests(unittest.TestCase):
             ("rank zero", benchlm_page([benchlm_item("m", 50.0, rank=0)]), schema),
             ("wrong offset", benchlm_page(good, pagination={
                 "offset": 7, "limit": 100, "nextOffset": None}), pagination),
-            ("wrong limit", benchlm_page(good, pagination={
-                "offset": 0, "limit": 50, "nextOffset": None}), pagination),
+            ("limit above the request", benchlm_page(good, pagination={
+                "offset": 0, "limit": 101, "nextOffset": None}), pagination),
+            ("more rows than the limit", benchlm_page(
+                good + [benchlm_item("glm-5-3", 80.0)], pagination={
+                    "offset": 0, "limit": 1, "nextOffset": None}), pagination),
+            ("nextOffset does not advance", benchlm_page(good, pagination={
+                "offset": 0, "limit": 100, "nextOffset": 0}), pagination),
             ("offset not an int", benchlm_page(good, pagination={
                 "offset": "0", "limit": 100, "nextOffset": None}), schema),
             ("negative nextOffset", benchlm_page(good, pagination={
@@ -979,6 +1000,54 @@ class BenchLMAdapterTests(unittest.TestCase):
         with self.assertRaises(benchmarks.SourceError):
             benchmarks._sanitize_entry(
                 dict(entry("eci", "Model", 100.0), value=1001.0))
+
+
+class ValsAdapterTests(unittest.TestCase):
+    def page(self, rows, *, offset=0, next_offset=None, captured="2026-12-31T21:34:47.222Z",
+             board=benchmarks.VALS_TB_BOARD):
+        return benchlm_raw_response({
+            "items": [{"boardId": board, "sourceModelId": model, "modelKey": None,
+                       "score": score} for model, score in rows],
+            "currentSnapshots": [{"capturedAt": captured}],
+            "pagination": {"offset": offset, "limit": 25, "nextOffset": next_offset},
+            "limitApplied": {"requested": 100, "applied": 25},
+        })
+
+    def fetch(self, *pages):
+        client = StubClient(pages)
+        with benchlm_env(BENCHLM_TEST_KEY):
+            return client, benchmarks.fetch_vals(client, None, deadline())
+
+    def test_all_pages_are_read_and_the_publisher_prefix_is_dropped(self):
+        client, result = self.fetch(
+            self.page([("mistralai/mistral-5-nano", 36.364)], next_offset=25),
+            self.page([("openai/gpt-6.2-sol", 58.081)], offset=25))
+        self.assertIn("boardId=benchlm-capture%3Avals_bench_terminal_bench_4_1%3Aentries",
+                      client.calls[0]["url"])
+        self.assertTrue(client.calls[1]["url"].endswith("&offset=25"))
+        self.assertEqual({e["model"]: e["value"] for e in result["entries"]},
+                         {"mistral-5-nano": 36.364, "gpt-6.2-sol": 58.081})
+        first = result["entries"][0]
+        self.assertEqual((first["metric"], first["agent"], first["date"], first["date_kind"]),
+                         ("tb4_vals", "mini-swe-agent", "2026-12-31", "source_snapshot"))
+        self.assertEqual(benchmarks._validated_entries(result["entries"], source="vals"),
+                         result["entries"])
+
+    def test_wrong_board_range_or_changing_snapshot_is_rejected(self):
+        row = [("openai/gpt-6.2-sol", 58.0)]
+        for pages in ([self.page(row, board="other")],
+                      [self.page([("openai/gpt-6.2-sol", 101)])],
+                      [self.page(row, captured=None)],
+                      [self.page([])],
+                      [self.page(row, next_offset=25),
+                       self.page(row, offset=25, captured="2027-01-01T00:00:00Z")]):
+            with self.assertRaises(benchmarks.SourceError):
+                self.fetch(*pages)
+
+    def test_vals_follows_the_benchlm_key(self):
+        for enabled in (True, False):
+            self.assertEqual(
+                benchmarks._source_enabled("vals", benchlm_enabled=enabled), enabled)
 
 
 class BenchLMSecurityTests(unittest.TestCase):
@@ -1534,7 +1603,7 @@ class HttpSecurityTests(unittest.TestCase):
         self.assertEqual(benchmarks._load_json(b'{"a": 1e-999}'), {"a": 0.0})
 
     def test_provenance_links_are_allowlisted_https(self):
-        provenance_hosts = benchmarks.ALLOWED_HOSTS | {"docs.harborframework.com"}
+        provenance_hosts = benchmarks.ALLOWED_HOSTS | {"docs.harborframework.com", "www.vals.ai"}
         for spec in benchmarks.SOURCES.values():
             with self.subTest(source=spec.key):
                 parts = urlsplit(spec.url)
@@ -2598,7 +2667,7 @@ class PayloadContractTests(unittest.TestCase):
         model = payload["models"][0]
         self.assertEqual(set(model),
                          {"name", "upstream_model", "provider", "mode", "routes",
-                          "bench", "results", "missing"})
+                          "bench", "results", "missing", "original_model"})
         self.assertEqual(model["bench"]["tb4"], 58.18)
         self.assertEqual(model["bench"]["eci"], 168.37)
         self.assertEqual(model["bench"]["livebench_coding"], 96.0)
@@ -3291,6 +3360,46 @@ class RuleCascadeTests(unittest.TestCase):
                          "unmatched identity")
         self.assertNotIn("benchalign_overall", model["bench"])
 
+    def test_declared_names_are_the_only_identity(self):
+        index = self._index("muse-glimmer-30b", "muse-glimmer-1-5-30b")
+        row = {"name": "muse-glimmer-30b", "upstream_model": "openai/muse-glimmer-30b",
+               "benchmark_names": {"benchlm": "Muse Glimmer 1.5 30B"}}
+        # The older model matches the route name, but the declared one wins.
+        self.assertEqual(benchmarks._resolve_identity(row, "benchlm", index),
+                         "muse-glimmer-1-5-30b")
+        # An undeclared source, or a declared name it lacks, is never guessed.
+        self.assertIsNone(benchmarks._resolve_identity(row, "epoch", index))
+        row["benchmark_names"] = {"benchlm": "muse-glimmer-2"}
+        self.assertIsNone(benchmarks._resolve_identity(row, "benchlm", index))
+
+    def test_declared_names_mark_original_model_and_unpublished_scores(self):
+        state = make_state({"epoch": [entry("eci", "Muse Glimmer 1.5", 156.39)],
+                            "harbor": [entry("tb4", "GPT-6.1 Sol", 58.18)]})
+        glimmer = inventory_model("muse-glimmer", "openai/muse-glimmer")
+        glimmer["benchmark_names"] = {"epoch": "Muse Glimmer 1.5"}
+        bolt = inventory_model("bolt", "openai/nemotron-bolt")
+        bolt["benchmark_names"] = {}
+        models = benchmarks.build_payload([glimmer, bolt], state)["models"]
+        self.assertTrue(models[0]["original_model"])
+        self.assertEqual(models[0]["bench"]["eci"], 156.39)
+        self.assertEqual(models[0]["missing"]["tb4"], "no published score")
+        self.assertEqual(models[1]["missing"]["eci"], "no published score")
+
+    def test_fixed_scores_fill_gaps_and_yield_to_the_source(self):
+        row = inventory_model("qwen4-35b", "openai/qwen4-35b")
+        row["benchmark_names"] = {"vals": "qwen4-35b-a3b"}
+        row["benchmark_scores"] = {"tb4_vals": {"value": 21.2, "by": "Artificial Analysis"}}
+        model = benchmarks.build_payload([row], empty_state(), benchlm_enabled=True)["models"][0]
+        self.assertEqual(model["bench"]["tb4_vals"], 21.2)
+        self.assertNotIn("tb4_vals", model["missing"])
+        result = model["results"]["tb4_vals"][0]
+        self.assertEqual((result["evaluator"], result["metadata"]["status"]),
+                         ("Artificial Analysis", "fixed"))
+        state = make_state({"vals": [entry("tb4_vals", "qwen4-35b-a3b", 25.0)]})
+        model = benchmarks.build_payload([row], state, benchlm_enabled=True)["models"][0]
+        self.assertEqual(model["bench"]["tb4_vals"], 25.0)
+        self.assertEqual(len(model["results"]["tb4_vals"]), 1)
+
     def test_date_suffix_validation(self):
         valid = {"1017": 1, "0902": 1, "0731": 1, "0813": 1, "0229": 1,
                  "20260317": 1, "2026-03-17": 3}
@@ -3619,11 +3728,43 @@ model_list:
                          ["chat", "audio_transcription", "embedding",
                           "image_generation", "completion"])
 
+    def test_benchmark_names_are_read_and_stay_absent_otherwise(self):
+        self.write("""
+model_list:
+  - model_name: glimmer
+    litellm_params:
+      model: openai/muse-glimmer
+    model_info:
+      benchmark_names:
+        epoch: Muse Glimmer 1.5
+      benchmark_scores:
+        eci: {value: 156.4, by: Lab}
+  - model_name: bolt
+    litellm_params:
+      model: openai/nemotron-bolt
+    model_info:
+      benchmark_names: {}
+  - model_name: gpt
+    litellm_params:
+      model: openai/gpt-6.1-sol
+""")
+        inventory, error = core._read_litellm_inventory()
+        self.assertIsNone(error)
+        self.assertEqual(inventory[0]["benchmark_names"], {"epoch": "Muse Glimmer 1.5"})
+        self.assertEqual(inventory[1]["benchmark_names"], {})
+        self.assertEqual(inventory[0]["benchmark_scores"],
+                         {"eci": {"value": 156.4, "by": "Lab"}})
+        self.assertNotIn("benchmark_names", inventory[2])
+
     def test_invalid_configuration_is_reported_without_paths(self):
         for text in ("", "model_list: [", "[]", "model_list: {}",
                      "model_list:\n  - model_name: x\n",
                      "model_list:\n  - model_name: x\n    model_info: []\n    litellm_params:\n      model: x/y\n",
-                     "model_list:\n  - model_name: x\n    model_info:\n      mode: 3\n    litellm_params:\n      model: x/y\n"):
+                     "model_list:\n  - model_name: x\n    model_info:\n      mode: 3\n    litellm_params:\n      model: x/y\n",
+                     "model_list:\n  - model_name: x\n    model_info:\n      benchmark_names: {typo: a}\n    litellm_params:\n      model: x/y\n",
+                     "model_list:\n  - model_name: x\n    model_info:\n      benchmark_names: {epoch: 3}\n    litellm_params:\n      model: x/y\n",
+                     "model_list:\n  - model_name: x\n    model_info:\n      benchmark_scores: {tb4_vals: 21.2}\n    litellm_params:\n      model: x/y\n",
+                     "model_list:\n  - model_name: x\n    model_info:\n      benchmark_scores: {tb4_vals: {value: 101, by: a}}\n    litellm_params:\n      model: x/y\n"):
             with self.subTest(text=text):
                 self.write(text)
                 self.assertEqual(core._read_litellm_inventory(), (None, "invalid configuration"))
