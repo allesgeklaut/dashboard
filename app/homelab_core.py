@@ -808,7 +808,8 @@ def _read_litellm_inventory() -> tuple[list[dict] | None, str | None]:
                     and all(key in benchmarks.METRIC_BY_KEY
                             and isinstance(score, dict) and set(score) == {"value", "by"}
                             and benchmarks._is_number(score["value"])
-                            and 0 <= score["value"] <= 100
+                            and 0 <= score["value"] <= (
+                                100 if benchmarks.METRIC_BY_KEY[key].unit == "pct" else 1000)
                             and isinstance(score["by"], str)
                             and 0 < len(score["by"].strip()) <= 100
                             for key, score in benchmark_scores.items())):

@@ -3737,6 +3737,8 @@ model_list:
     model_info:
       benchmark_names:
         epoch: Muse Glimmer 1.5
+      benchmark_scores:
+        eci: {value: 156.4, by: Lab}
   - model_name: bolt
     litellm_params:
       model: openai/nemotron-bolt
@@ -3750,6 +3752,8 @@ model_list:
         self.assertIsNone(error)
         self.assertEqual(inventory[0]["benchmark_names"], {"epoch": "Muse Glimmer 1.5"})
         self.assertEqual(inventory[1]["benchmark_names"], {})
+        self.assertEqual(inventory[0]["benchmark_scores"],
+                         {"eci": {"value": 156.4, "by": "Lab"}})
         self.assertNotIn("benchmark_names", inventory[2])
 
     def test_invalid_configuration_is_reported_without_paths(self):
@@ -3759,7 +3763,8 @@ model_list:
                      "model_list:\n  - model_name: x\n    model_info:\n      mode: 3\n    litellm_params:\n      model: x/y\n",
                      "model_list:\n  - model_name: x\n    model_info:\n      benchmark_names: {typo: a}\n    litellm_params:\n      model: x/y\n",
                      "model_list:\n  - model_name: x\n    model_info:\n      benchmark_names: {epoch: 3}\n    litellm_params:\n      model: x/y\n",
-                     "model_list:\n  - model_name: x\n    model_info:\n      benchmark_scores: {tb4_vals: 21.2}\n    litellm_params:\n      model: x/y\n"):
+                     "model_list:\n  - model_name: x\n    model_info:\n      benchmark_scores: {tb4_vals: 21.2}\n    litellm_params:\n      model: x/y\n",
+                     "model_list:\n  - model_name: x\n    model_info:\n      benchmark_scores: {tb4_vals: {value: 101, by: a}}\n    litellm_params:\n      model: x/y\n"):
             with self.subTest(text=text):
                 self.write(text)
                 self.assertEqual(core._read_litellm_inventory(), (None, "invalid configuration"))
