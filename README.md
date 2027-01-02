@@ -84,8 +84,8 @@ HTML/JavaScript:
   your website. Rows mix native agents, reasoning effort, and trial counts; the
   dashboard preserves that provenance instead of claiming a pure-model rank.
 - **LiveBench 2.0** (optional, disabled by default) — seven suites pinned to release
-  `20261106` ([table.csv](https://livebench.ai/data/20261106/table.csv),
-  [categories.json](https://livebench.ai/data/20261106/categories.json),
+  `20261216` ([table.csv](https://livebench.ai/data/20261216/table.csv),
+  [categories.json](https://livebench.ai/data/20261216/categories.json),
   [site](https://livebench.ai/)). The original 2024 dataset's
   [Apache-2.0 datasheet](https://github.com/LiveBench/LiveBench/blob/main/docs/DATASHEET.md)
   does not conclusively establish reuse terms for the newer 2.0 score feed;
@@ -100,6 +100,9 @@ HTML/JavaScript:
   percentage. Epoch AI's data is
   [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/); attribution is
   shown.
+- **Terminal-Bench 4.1 (Vals)** (optional, on with the BenchLM key) — Vals AI's
+  [board](https://www.vals.ai/benchmarks/terminal-bench-4-1) as captured by
+  BenchLM; one agent for every model.
 - **BenchLM (BenchLM.ai Data API)** (optional, off unless `BENCHLM_DATA_KEY` is
   set) —
   [rankings API](https://data.benchlm.ai/v1/rankings/current?surface=overall|coding|agentic|knowledge).

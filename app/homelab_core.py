@@ -784,6 +784,7 @@ def _read_litellm_inventory() -> tuple[list[dict] | None, str | None]:
 
         model_info = row.get("model_info")
         explicit_mode = None
+        benchmark_names = None
         if model_info is not None:
             if not isinstance(model_info, dict):
                 return None, "invalid configuration"
@@ -792,6 +793,13 @@ def _read_litellm_inventory() -> tuple[list[dict] | None, str | None]:
                 if not isinstance(raw_mode, str) or len(raw_mode.strip()) > 64:
                     return None, "invalid configuration"
                 explicit_mode = raw_mode.strip().lower() or None
+            benchmark_names = model_info.get("benchmark_names")
+            if benchmark_names is not None and not (
+                    isinstance(benchmark_names, dict)
+                    and all(source in benchmarks.SOURCE_NAMES
+                            and isinstance(name, str) and 0 < len(name.strip()) <= 200
+                            for source, name in benchmark_names.items())):
+                return None, "invalid configuration"
 
         if "/" in upstream_model and upstream_model.split("/", 1)[0]:
             provider = upstream_model.split("/", 1)[0]
@@ -810,6 +818,9 @@ def _read_litellm_inventory() -> tuple[list[dict] | None, str | None]:
                 "routes": [],
             }
             grouped[group_key] = model
+        if benchmark_names is not None and "benchmark_names" not in model:
+            model["benchmark_names"] = {
+                source: name.strip() for source, name in benchmark_names.items()}
         route = {"name": alias, "provider": provider}
         if route not in model["routes"]:
             model["routes"].append(route)

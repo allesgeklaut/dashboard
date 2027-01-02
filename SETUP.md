@@ -108,14 +108,33 @@ one refresh run allowed per rolling 24 hours. The button displays the remaining
 cooldown and disables itself; the server enforces the same limit across tabs,
 both refresh endpoints and restarts, including failed runs.
 
-The dashboard exports only `model_name`, `litellm_params.model`, and
-`model_info.mode` from the LiteLLM configuration. Other route parameters and
+The dashboard exports only `model_name`, `litellm_params.model`,
+`model_info.mode` and `model_info.benchmark_names` from the LiteLLM configuration. Other route parameters and
 all credentials stay server-side and are never logged, cached, or returned to
 the browser. A prefix on `litellm_params.model` (for example `openai/`)
 identifies the LiteLLM route provider or gateway, not the model's developer; do
 not read it as "made by OpenAI".
 
-Identity matching is explicit and source-agnostic: a row gets a benchmark
+A local route states which published model it serves, per source, because its
+name ("muse-glimmer") does not say which version it is:
+
+```yaml
+    model_info:
+      benchmark_names:
+        epoch: Muse Glimmer 1.5
+        livebench: muse-glimmer-1.5
+        benchlm: muse-glimmer-1-5-30b
+        vals: muse-glimmer-1.5-30b
+```
+
+Use the source's own name; only that name is looked up. A source left out, or a
+name the source does not list, shows "no published score"; `{}` means no source
+has one. Change these names together with the model. Scores of such routes carry
+the label "original model": they were measured on the published weights, not on
+the quantized build served here. An unknown source key makes the inventory
+report an invalid configuration.
+
+For every other route, identity matching is rule-based: a row gets a benchmark
 only after an exact match, then a case-folded match, then a canonical-form
 match, then a unique dated extension of a published model — failing closed
 when the dated extension is ambiguous. There is no
@@ -215,17 +234,21 @@ evidence.
   remains open. `HOMELAB_LIVEBENCH_ENABLED` defaults to false (Compose forwards
   it); disabled suites are absent from the dropdown and cached scores stay
   hidden. Enable after your own review; this private installation opts in. The
-  source is pinned to release `20261106`, because the feed has no structured
+  source is pinned to release `20261216`, because the feed has no structured
   "latest release" manifest and the tab never scrapes HTML/JS to discover one.
+  Releases change the tasks, so scores of two releases do not compare. When the
+  pin is more than 45 days old the tab says so; look for a newer release on
+  livebench.ai, then change `LIVEBENCH_VERSION` in `app/benchmarks.py`. The
+  cached scores of the old release disappear until the next refresh.
   It reads
-  [table.csv](https://livebench.ai/data/20261106/table.csv) and
-  [categories.json](https://livebench.ai/data/20261106/categories.json) from
+  [table.csv](https://livebench.ai/data/20261216/table.csv) and
+  [categories.json](https://livebench.ai/data/20261216/categories.json) from
   that release. Scores are 0–100. `categories.json` defines the version-specific
   suite weights; Coding, Long Agentic, Reasoning, Browser, Data Analysis,
   Research and Design are selectable, and
   the tab does not compute an equal-weight overall score. Coding is
   deterministic; research and design use rubric/visual grading and can be
-  harder to compare. Provenance identifies **LiveBench 2.0, release 2026-11-06**
+  harder to compare. Provenance identifies **LiveBench 2.0, release 2026-12-16**
   and <https://livebench.ai>. Private use is an operator choice, not a blanket
   legal guarantee. Do not copy tasks.
 - **Epoch Capabilities Index (ECI)** (default source) — reads
@@ -244,14 +267,10 @@ evidence.
   It contributes four metrics, **BenchAlign
   Overall**, **BenchAlign Coding**, **BenchAlign Agentic** and **BenchAlign
   Knowledge** — 0–100 composite point estimates, not
-  percentages. It supplies no Terminal-Bench rows: BenchLM publishes no
-  4.1 boards, and mixing 4.0 fallback rows into a 4.1 column would compare
-  different verifier versions, so TB4 stays Harbor-only. The
-  free plan allows 250 successful reads per month at 30 requests/minute; one
-  page is one read, and a single manual refresh costs 4 reads in practice
-  (one per surface) and never more than the hard cap of 12 reads (3 pages per
-  surface × 4 surfaces). At 250 reads/month that is about 62 refreshes per
-  month, so a daily refresh fits the free plan. Retries can
+  percentages. The free plan lowers the page size to 25 rows, serves
+  the first 100 rows of a surface, and allows 1,000 reads per month at 30
+  requests/minute. One page is one read: a refresh costs up to 16 reads (4
+  surfaces × 4 pages) plus 3 for the Vals board below. Retries can
   multiply these logical reads into wire requests (up to 3 attempts each), so
   the refresh estimate assumes a clean run. BenchLM supplies no per-run dates, so its scores carry the new
   date kind `source_snapshot` — the date BenchLM captured the snapshot — never an
@@ -263,6 +282,14 @@ evidence.
   advice. BenchLM does not replace the other sources — it has no Epoch ECI
   composite and no LiveBench per-suite breakdown, and covers roughly 19 of
   this install's 28 inventory models.
+
+- **Terminal-Bench 4.1 (Vals)** (on with `BENCHLM_DATA_KEY`) — Vals AI's
+  [board](https://www.vals.ai/benchmarks/terminal-bench-4-1), read through
+  BenchLM's results API. Every model runs in mini-swe-agent, averaged over three
+  runs, so it is the Terminal-Bench column that compares models, and it covers
+  some of the local ones. Harbor's column compares model and agent together; the
+  two are never mixed. Dates are BenchLM's capture date. BenchLM lists the
+  result terms as unestablished, so keep it to private use.
 
 Harbor documents unauthenticated reads so you can display a public leaderboard
 on your website; this repository does not assert a broader redistribution
