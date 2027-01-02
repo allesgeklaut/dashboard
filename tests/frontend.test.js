@@ -1876,6 +1876,10 @@ test('scores of declared local models are labelled, missing ones say so', async 
   assert.match(html, />72\.4%<small class="ai-muted">original model<\/small>/);
   assert.match(html, />no published score<\/td>/);
   assert.equal(html.match(/original model/g).length, 1);
+  report.models[0].results.tb4[0].metadata = { status: 'fixed' };
+  report.models[0].results.tb4[0].evaluator = 'Some <Lab>';
+  const fixed = (await loadAI(report)).element('ai-tbody').innerHTML;
+  assert.match(fixed, /<small class="ai-muted">fixed value: Some &lt;Lab&gt;<\/small>/);
 });
 
 test('switching benchmarks swaps the score column, formats and stored selection', async () => {

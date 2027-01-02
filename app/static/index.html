@@ -4140,13 +4140,17 @@ function aiRenderSourceNote() {
 function aiScoreCell(model) {
   const state = aiBenchState(model, _aiMetric);
   if (typeof state.value === 'number') {
+    const result = (aiObject(model.results)[_aiMetric] || []).find(item => item && item.selected === true);
+    const fixed = !!result && aiObject(result.metadata).status === 'fixed';
     const parts = [aiScoreDetail(model, _aiMetric)].filter(Boolean);
     const source = aiScoreSourceData(model, _aiMetric);
-    if (source && (source.stale === true || source.error)) {
+    if (source && !fixed && (source.stale === true || source.error)) {
       parts.push('cached score — source stale');
     }
     const detail = parts.join(' · ');
-    const original = model.original_model === true ? '<small class="ai-muted">original model</small>' : '';
+    const labels = [model.original_model === true ? 'original model' : '',
+      fixed ? `fixed value: ${aiText(result.evaluator)}` : ''].filter(Boolean);
+    const original = labels.map(label => `<small class="ai-muted">${escHtml(label)}</small>`).join('');
     return `<td class="ocg-num ai-num ai-score"${detail ? ` title="${escAttr(detail)}"` : ''}>${escHtml(aiFormatValue(state.value, aiMetricMeta(_aiMetric)))}${original}</td>`;
   }
   const reason = state.missing ? aiMessage(state.missing)

@@ -3385,6 +3385,21 @@ class RuleCascadeTests(unittest.TestCase):
         self.assertEqual(models[0]["missing"]["tb4"], "no published score")
         self.assertEqual(models[1]["missing"]["eci"], "no published score")
 
+    def test_fixed_scores_fill_gaps_and_yield_to_the_source(self):
+        row = inventory_model("qwen4-35b", "openai/qwen4-35b")
+        row["benchmark_names"] = {"vals": "qwen4-35b-a3b"}
+        row["benchmark_scores"] = {"tb4_vals": {"value": 21.2, "by": "Artificial Analysis"}}
+        model = benchmarks.build_payload([row], empty_state(), benchlm_enabled=True)["models"][0]
+        self.assertEqual(model["bench"]["tb4_vals"], 21.2)
+        self.assertNotIn("tb4_vals", model["missing"])
+        result = model["results"]["tb4_vals"][0]
+        self.assertEqual((result["evaluator"], result["metadata"]["status"]),
+                         ("Artificial Analysis", "fixed"))
+        state = make_state({"vals": [entry("tb4_vals", "qwen4-35b-a3b", 25.0)]})
+        model = benchmarks.build_payload([row], state, benchlm_enabled=True)["models"][0]
+        self.assertEqual(model["bench"]["tb4_vals"], 25.0)
+        self.assertEqual(len(model["results"]["tb4_vals"]), 1)
+
     def test_date_suffix_validation(self):
         valid = {"1017": 1, "0902": 1, "0731": 1, "0813": 1, "0229": 1,
                  "20260317": 1, "2026-03-17": 3}
@@ -3743,7 +3758,8 @@ model_list:
                      "model_list:\n  - model_name: x\n    model_info: []\n    litellm_params:\n      model: x/y\n",
                      "model_list:\n  - model_name: x\n    model_info:\n      mode: 3\n    litellm_params:\n      model: x/y\n",
                      "model_list:\n  - model_name: x\n    model_info:\n      benchmark_names: {typo: a}\n    litellm_params:\n      model: x/y\n",
-                     "model_list:\n  - model_name: x\n    model_info:\n      benchmark_names: {epoch: 3}\n    litellm_params:\n      model: x/y\n"):
+                     "model_list:\n  - model_name: x\n    model_info:\n      benchmark_names: {epoch: 3}\n    litellm_params:\n      model: x/y\n",
+                     "model_list:\n  - model_name: x\n    model_info:\n      benchmark_scores: {tb4_vals: 21.2}\n    litellm_params:\n      model: x/y\n"):
             with self.subTest(text=text):
                 self.write(text)
                 self.assertEqual(core._read_litellm_inventory(), (None, "invalid configuration"))

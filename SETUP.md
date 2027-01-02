@@ -109,7 +109,7 @@ cooldown and disables itself; the server enforces the same limit across tabs,
 both refresh endpoints and restarts, including failed runs.
 
 The dashboard exports only `model_name`, `litellm_params.model`,
-`model_info.mode` and `model_info.benchmark_names` from the LiteLLM configuration. Other route parameters and
+`model_info.mode`, `model_info.benchmark_names` and `model_info.benchmark_scores` from the LiteLLM configuration. Other route parameters and
 all credentials stay server-side and are never logged, cached, or returned to
 the browser. A prefix on `litellm_params.model` (for example `openai/`)
 identifies the LiteLLM route provider or gateway, not the model's developer; do
@@ -133,6 +133,11 @@ has one. Change these names together with the model. Scores of such routes carry
 the label "original model": they were measured on the published weights, not on
 the quantized build served here. An unknown source key makes the inventory
 report an invalid configuration.
+
+`model_info.benchmark_scores` can hold a hand-entered score for a metric that
+has none, for example `tb4_vals: {value: 21.2, by: Artificial Analysis}`. The tab
+labels it "fixed value" with its origin. It never updates, and a score from the
+source itself replaces it. Use it only for a result with the same setup.
 
 For every other route, identity matching is rule-based: a row gets a benchmark
 only after an exact match, then a case-folded match, then a canonical-form

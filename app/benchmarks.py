@@ -2538,6 +2538,18 @@ def build_payload(inventory: list[dict], state: dict, *,
                 else:
                     model["missing"][spec.key] = MISSING_NOT_EVALUATED
             model["results"][spec.key] = results
+        if not blocked:
+            # Hand-entered scores only fill gaps; a source's own score wins.
+            for key, fixed in row.get("benchmark_scores", {}).items():
+                if key in model["bench"]:
+                    continue
+                item = _make_entry(key, row["name"], fixed["value"],
+                                   evaluator=fixed["by"], version="fixed",
+                                   metadata={"status": "fixed"})
+                model["results"][key] = [
+                    _result(item, METRIC_BY_KEY[key].source, selected=True)]
+                model["bench"][key] = item["value"]
+                model["missing"].pop(key, None)
         models.append(model)
 
     payload = {"models": models, "metrics": [spec.as_dict() for spec in metrics]}

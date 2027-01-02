@@ -785,6 +785,7 @@ def _read_litellm_inventory() -> tuple[list[dict] | None, str | None]:
         model_info = row.get("model_info")
         explicit_mode = None
         benchmark_names = None
+        benchmark_scores = None
         if model_info is not None:
             if not isinstance(model_info, dict):
                 return None, "invalid configuration"
@@ -799,6 +800,18 @@ def _read_litellm_inventory() -> tuple[list[dict] | None, str | None]:
                     and all(source in benchmarks.SOURCE_NAMES
                             and isinstance(name, str) and 0 < len(name.strip()) <= 200
                             for source, name in benchmark_names.items())):
+                return None, "invalid configuration"
+
+            benchmark_scores = model_info.get("benchmark_scores")
+            if benchmark_scores is not None and not (
+                    isinstance(benchmark_scores, dict)
+                    and all(key in benchmarks.METRIC_BY_KEY
+                            and isinstance(score, dict) and set(score) == {"value", "by"}
+                            and benchmarks._is_number(score["value"])
+                            and 0 <= score["value"] <= 100
+                            and isinstance(score["by"], str)
+                            and 0 < len(score["by"].strip()) <= 100
+                            for key, score in benchmark_scores.items())):
                 return None, "invalid configuration"
 
         if "/" in upstream_model and upstream_model.split("/", 1)[0]:
@@ -821,6 +834,8 @@ def _read_litellm_inventory() -> tuple[list[dict] | None, str | None]:
         if benchmark_names is not None and "benchmark_names" not in model:
             model["benchmark_names"] = {
                 source: name.strip() for source, name in benchmark_names.items()}
+        if benchmark_scores is not None and "benchmark_scores" not in model:
+            model["benchmark_scores"] = benchmark_scores
         route = {"name": alias, "provider": provider}
         if route not in model["routes"]:
             model["routes"].append(route)
